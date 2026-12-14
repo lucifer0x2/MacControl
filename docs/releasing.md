@@ -32,6 +32,13 @@ again after every update.
 The app is not notarized, which needs a paid Apple developer account. macOS therefore blocks it at
 the first start until the user allows it under System Settings > Privacy & Security.
 
+## Licenses
+
+Both apps carry `Contents/Resources/Licenses`: our two licenses, the notices of every crate linked into
+the programs, and those of Rust's standard library. `scripts/third-party-notices.py` collects them
+from cargo's sources at every build and fails when a crate has no license text. The text then goes
+into `scripts/notices`, taken from the crate's repository, with an entry in `SUPPLIED`.
+
 ## The cache
 
 The workflow keeps cargo's downloads and `target/` between runs. Measured on a developer's Mac: 106 s

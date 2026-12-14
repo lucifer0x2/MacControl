@@ -8,6 +8,7 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
 build_all
+collect_licenses
 make_app "$APP" "$ROOT/scripts/host/Info.plist" "$ROOT/target/release/macremote-host"
 sign_app "$APP"
 echo "bundled and signed: $APP"
