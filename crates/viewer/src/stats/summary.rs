@@ -31,6 +31,11 @@ impl Summary {
         self.last_arrival_ms = Some(arrival_ms);
     }
 
+    /// The time to the next frame is the user's doing and does not count.
+    pub fn pause(&mut self) {
+        self.last_arrival_ms = None;
+    }
+
     pub fn on_losses(&mut self, lost: u32, repaired: u32) {
         self.lost += lost as u64;
         self.repaired += repaired as u64;

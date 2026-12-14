@@ -9,6 +9,7 @@ use super::Link;
 use crate::display::{FrameSink, ShowError};
 use macremote_proto::Message;
 use queue::Next;
+pub(super) use queue::Work;
 pub(super) use queue::{Config, DecodeQueue, Picture};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,15 @@ impl Link {
     pub(super) fn decode_forever(&self, mut sink: Option<Box<dyn FrameSink>>) {
         let mut last_request: Option<Instant> = None;
         loop {
-            let Next { host, picture, skipped, behind } = self.decoding.next();
+            let Next { host, picture, skipped, behind } = match self.decoding.next() {
+                Work::Decode(next) => next,
+                Work::Clear => {
+                    if let Some(sink) = &mut sink {
+                        sink.clear();
+                    }
+                    continue;
+                }
+            };
             if host.strong_count() == 0 {
                 continue;
             }
@@ -33,7 +42,7 @@ impl Link {
             let shown = sink.as_mut().map_or(Ok(()), |sink| sink.show(&data, capture_us));
             // Only now: holding on to it while the sink works would hold up
             // the end of the connection.
-            let Some(host) = host.upgrade() else { continue };
+            let Some(host) = host.upgrade().filter(|host| host.is_open()) else { continue };
             let mut live = self.live.lock().unwrap();
             if let Some(config) = config.filter(|_| configured) {
                 live.size = Some((config.width, config.height));
@@ -43,7 +52,7 @@ impl Link {
             }
             let failed = match shown {
                 Ok(()) => {
-                    live.decoded += 1;
+                    live.on_shown();
                     // Only now may the host build a recovery frame on this one.
                     if let Some(frame) = confirm {
                         host.send(&Message::Confirm { frame });
@@ -76,6 +85,9 @@ mod tests {
     use macremote_proto::PROTOCOL_VERSION;
     use std::sync::mpsc::{self, Receiver, Sender};
 
+    const CLEARED: u64 = u64::MAX;
+    const SOON: Duration = Duration::from_secs(5);
+
     /// Says when it is given a picture and takes as long as it is told to.
     struct SlowSink {
         given: Sender<u64>,
@@ -83,6 +95,9 @@ mod tests {
     }
 
     impl FrameSink for SlowSink {
+        fn clear(&mut self) {
+            self.given.send(CLEARED).unwrap();
+        }
         fn configure(&mut self, _: &[Vec<u8>]) -> Result<(), ShowError> {
             Ok(())
         }
@@ -96,7 +111,7 @@ mod tests {
     fn picture(number: u32) -> Picture {
         let config = Some(Config { width: number, height: 1, parameter_sets: vec![] });
         let (capture_us, confirm) = (number as u64, Some(number));
-        Picture { config, capture_us, keyframe: true, restarts: true, data: vec![], confirm }
+        Picture { number, config, capture_us, keyframe: true, restarts: true, data: vec![], confirm }
     }
 
     #[test]
@@ -119,5 +134,29 @@ mod tests {
         assert_eq!(second.next_message(), Message::Confirm { frame: 1 });
         let live = link.live.lock().unwrap();
         assert_eq!((live.size, live.decoded), (Some((1, 1)), 1));
+    }
+
+    #[test]
+    fn a_pause_takes_the_picture_away_also_one_that_is_just_being_decoded() {
+        let link = Link::new();
+        let ((given, shown), (go, go_on)) = (mpsc::channel(), mpsc::channel());
+        let decoder = link.clone();
+        std::thread::spawn(move || decoder.decode_forever(Some(Box::new(SlowSink { given, go_on }))));
+
+        let sent = connect(&link, PROTOCOL_VERSION);
+        link.decoding.push(picture(0));
+        link.decoding.push(picture(1));
+        assert_eq!(shown.recv_timeout(SOON), Ok(0));
+        link.decoding.pause();
+        link.decoding.push(picture(2));
+        go.send(()).unwrap();
+        assert_eq!(shown.recv_timeout(SOON), Ok(CLEARED), "after the picture, so that it does not stay");
+        let host = link.outbox.lock().unwrap().clone().unwrap();
+        link.decoding.resume(&host, 3);
+        link.decoding.push(picture(2));
+        link.decoding.push(picture(3));
+        assert_eq!(shown.recv_timeout(SOON), Ok(3), "neither the first two nor the one that came late");
+        go.send(()).unwrap();
+        drop(sent);
     }
 }

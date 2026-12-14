@@ -53,6 +53,16 @@ impl<S: Send + 'static> Clipboard<S> {
         Clipboard::on(Board::open, holds, tell)
     }
 
+    /// `start` on the pasteboard of this name instead of the one Copy and Paste
+    /// use. For tests, which have to leave alone what the user has copied.
+    pub fn start_named(
+        name: String,
+        holds: impl Fn(&S) -> bool + Send + 'static,
+        tell: impl FnMut(&S, Told) + Send + 'static,
+    ) -> Clipboard<S> {
+        Clipboard::on(move || Board::named(&name), holds, tell)
+    }
+
     fn on(
         open: impl FnOnce() -> Board + Send + 'static,
         holds: impl Fn(&S) -> bool + Send + 'static,

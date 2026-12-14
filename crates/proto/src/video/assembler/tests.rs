@@ -156,3 +156,18 @@ fn duplicates_and_fragments_of_finished_frames_are_ignored() {
     assert!(a.poll(1).is_empty());
     assert!(a.poll(400).is_empty());
 }
+
+#[test]
+fn after_a_pause_only_frames_from_after_it_count() {
+    let mut a = Assembler::new(timing()).starting_at(9);
+    // A whole key frame and part of another, sent before the pause.
+    feed(&mut a, 0, &cut(7, KEY, 7, 2));
+    feed(&mut a, 0, &cut(8, DELTA, 7, 3)[..1]);
+    assert!(a.poll(0).is_empty());
+    feed(&mut a, 20, &cut(9, KEY, 9, 2));
+    feed(&mut a, 21, &cut(10, DELTA, 9, 1));
+    let events = a.poll(21);
+    assert_eq!(shown(&events), [9, 10]);
+    assert!(asked(&events).is_empty());
+    assert_eq!(a.take_counts(), (0, 0), "the earlier ones are not lost");
+}

@@ -4,10 +4,12 @@
 //! Needs the Screen Recording grant.
 
 mod content;
+mod gate;
 
 use crate::{cf, log};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
+use gate::Gate;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass};
@@ -46,6 +48,7 @@ pub fn access_granted(request: bool) -> bool {
 
 struct Ivars {
     sink: FrameSink,
+    gate: Arc<Gate>,
     stopped: Arc<AtomicBool>,
 }
 
@@ -66,7 +69,7 @@ define_class!(
             }
             // SAFETY: a complete screen sample carries a pixel buffer.
             if let Some(image) = unsafe { sample.image_buffer() } {
-                (self.ivars().sink)(&image);
+                self.ivars().gate.pass(|| (self.ivars().sink)(&image));
             }
         }
     }
@@ -97,6 +100,8 @@ pub struct Capture {
     stream: Retained<SCStream>,
     _output: Retained<Output>,
     _queue: DispatchRetained<DispatchQueue>,
+    gate: Arc<Gate>,
+    /// The system stopped the stream.
     stopped: Arc<AtomicBool>,
 }
 
@@ -104,7 +109,7 @@ impl Capture {
     pub fn start(config: CaptureConfig, sink: FrameSink) -> Result<Capture, String> {
         let content = content::with_a_display()?;
         // SAFETY: plain property reads and initialisers on objects we own.
-        let stream_and_output = unsafe {
+        let (stream, output, gate, stopped) = unsafe {
             let main = CGMainDisplayID();
             let displays = content.displays();
             let display = displays
@@ -114,8 +119,8 @@ impl Capture {
                 .ok_or("ScreenCaptureKit reports no display")?;
             let filter =
                 SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new());
-            let stopped = Arc::new(AtomicBool::new(false));
-            let ivars = Ivars { sink, stopped: stopped.clone() };
+            let (gate, stopped) = (Arc::new(Gate::open()), Arc::new(AtomicBool::new(false)));
+            let ivars = Ivars { sink, gate: gate.clone(), stopped: stopped.clone() };
             let output: Retained<Output> = msg_send![super(Output::alloc().set_ivars(ivars)), init];
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
@@ -123,9 +128,8 @@ impl Capture {
                 &stream_configuration(config),
                 Some(ProtocolObject::from_ref(&*output)),
             );
-            (stream, output, stopped)
+            (stream, output, gate, stopped)
         };
-        let (stream, output, stopped) = stream_and_output;
         let queue = DispatchQueue::new("dev.macremote.host.capture", None);
         // SAFETY: `output` implements SCStreamOutput and outlives the stream.
         unsafe {
@@ -137,15 +141,17 @@ impl Capture {
                 )
                 .map_err(|e| format!("addStreamOutput: {}", e.localizedDescription()))?;
         }
+        // From here on it is stopped when it goes, also when it starts too late.
+        let capture = Capture { stream, _output: output, _queue: queue, gate, stopped };
         let (tx, rx) = mpsc::channel();
         let done = RcBlock::new(move |error: *mut NSError| {
             // SAFETY: the pointer is valid for the duration of the handler or null.
             let _ = tx.send(unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string()));
         });
         // SAFETY: the block is copied by the callee.
-        unsafe { stream.startCaptureWithCompletionHandler(Some(&done)) };
+        unsafe { capture.stream.startCaptureWithCompletionHandler(Some(&done)) };
         match rx.recv_timeout(REPLY_TIMEOUT) {
-            Ok(None) => Ok(Capture { stream, _output: output, _queue: queue, stopped }),
+            Ok(None) => Ok(capture),
             Ok(Some(error)) => Err(format!("startCapture: {error}")),
             Err(_) => Err("startCapture did not answer".into()),
         }
@@ -173,6 +179,7 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        self.gate.close();
         // SAFETY: stopping an already stopped stream only reports an error.
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
     }

@@ -46,6 +46,10 @@ impl Drop for DecodeCheck {
 }
 
 impl FrameSink for DecodeCheck {
+    fn clear(&mut self) {
+        self.close();
+    }
+
     fn configure(&mut self, parameter_sets: &[Vec<u8>]) -> Result<(), ShowError> {
         self.close();
         let format = format_description(parameter_sets)?;

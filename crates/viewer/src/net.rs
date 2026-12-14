@@ -16,27 +16,29 @@ mod live;
 mod outbox;
 mod receive;
 mod route;
+mod serve;
 mod signin;
+mod standby;
 mod target;
 
 pub use route::{check_peer, Route, DEFAULT_REMOTE_COMMAND};
+pub use standby::Standby;
 
 use crate::display::FrameSink;
 use decode::DecodeQueue;
 use live::{Live, FEEDBACK_EVERY};
 use macremote_proto::{MaxRes, Message};
-use macremote_transport::{Connection, Handle, Writer};
+use macremote_transport::Handle;
 use outbox::Outbox;
 use signin::SignIn;
-use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use target::{Target, Wanted};
 
 /// Every attempt has the host open hundreds of sockets, so not too often.
 const RECONNECT_AFTER: Duration = Duration::from_secs(3);
+const LOST_ON_A_BREAK: &str = "The connection ended while it was paused. Connect again to go on.";
 
 /// What the network threads tell the user interface. Called off the main thread.
 pub trait Ui: Send + Sync {
@@ -48,11 +50,13 @@ pub trait Ui: Send + Sync {
     fn failed(&self, error: String);
     /// The host lets this viewer in once the user has signed in at `url`.
     fn sign_in(&self, url: &str);
+    /// `Link::standby` says something else than before.
+    fn standby(&self) {}
 }
 
 pub struct Link {
     target: Arc<Target>,
-    /// `None` while not connected.
+    /// `None` while not connected, and during a pause.
     outbox: Mutex<Option<Arc<Outbox>>>,
     handle: Mutex<Option<Handle>>,
     /// Sent again after every reconnect.
@@ -63,6 +67,7 @@ pub struct Link {
     video_elsewhere: AtomicBool,
     decoding: DecodeQueue,
     clipboard: clipboard::Shared,
+    standby: standby::Shared,
 }
 
 impl Link {
@@ -76,6 +81,7 @@ impl Link {
             video_elsewhere: AtomicBool::new(false),
             decoding: DecodeQueue::default(),
             clipboard: Default::default(),
+            standby: Default::default(),
         })
     }
 
@@ -108,9 +114,15 @@ impl Link {
     /// Nothing goes to the host or comes from it any more. Returns at once;
     /// the reader thread then ends what is left of the connection.
     fn hang_up(&self) {
-        *self.outbox.lock().unwrap() = None;
+        self.standby_disconnected();
         if let Some(handle) = self.handle.lock().unwrap().as_ref() {
             handle.hang_up();
+        }
+    }
+
+    fn close_outbox(&self) {
+        if let Some(outbox) = self.outbox.lock().unwrap().take() {
+            outbox.close();
         }
     }
 
@@ -169,10 +181,19 @@ impl Link {
                     Ok(connection) if !self.target.holds(generation) => connection.handle.close(),
                     Ok(connection) => {
                         reached = true;
-                        self.serve(connection, generation, &*ui, epoch);
+                        let on_a_break = self.serve(connection, generation, &*ui, epoch);
                         ui.connected(false);
                         let lost = self.target.holds(generation);
-                        ui.status(if lost { "Connection lost" } else { "Not connected" }.to_string());
+                        if lost && on_a_break {
+                            // Another connection would wake the host's display
+                            // and show its screen while nobody is here.
+                            eprintln!("{LOST_ON_A_BREAK}");
+                            self.target.give_up(generation);
+                            ui.failed(LOST_ON_A_BREAK.to_string());
+                        } else {
+                            ui.standby();
+                            ui.status(if lost { "Connection lost" } else { "Not connected" }.to_string());
+                        }
                     }
                     Err(_) if !self.target.holds(generation) => {}
                     Err(error) if sign_in.left_open() || (!reached && !retry) => {
@@ -187,48 +208,6 @@ impl Link {
                 }
                 self.target.pause(generation, RECONNECT_AFTER);
             }
-        }
-    }
-
-    /// Runs the threads of one connection until it ends.
-    fn serve(&self, connection: Connection, generation: u64, ui: &dyn Ui, epoch: Instant) {
-        let Connection { reader, writer, datagrams, frames, bulk_reader, bulk_writer, handle } = connection;
-        let (messages, outgoing) = mpsc::channel();
-        let outbox = Outbox::new(messages, bulk_writer);
-        self.decoding.open(&outbox);
-        *self.outbox.lock().unwrap() = Some(outbox);
-        *self.handle.lock().unwrap() = Some(handle);
-        if !self.target.holds(generation) {
-            // Disconnect or another host, just before there was a handle to
-            // hang up with.
-            self.hang_up();
-        }
-        self.video_elsewhere.store(false, Relaxed);
-        let (cap, view_width, view_height) = *self.max_resolution.lock().unwrap();
-        self.send(&Message::MaxResolution { cap, view_width, view_height });
-        std::thread::scope(|scope| {
-            scope.spawn(|| self.read_datagrams(datagrams, epoch));
-            scope.spawn(|| self.read_frames(frames.receive(), epoch));
-            scope.spawn(|| self.read_host_clipboard(bulk_reader));
-            scope.spawn(|| write_all(writer, outgoing));
-            self.read_stream(reader, ui, epoch);
-            // The scope waits for these threads: the writer ends with
-            // its outbox, the others with the connection.
-            self.clipboard_disconnected();
-            *self.outbox.lock().unwrap() = None;
-            self.close();
-        });
-        self.decoding.close();
-        *self.live.lock().unwrap() = Live::default();
-    }
-}
-
-/// The connection's writer thread: a write may wait for the path, and here it
-/// holds nobody else up.
-fn write_all(mut writer: Writer, outgoing: Receiver<Vec<u8>>) {
-    for bytes in outgoing {
-        if writer.write_all(&bytes).is_err() {
-            return;
         }
     }
 }

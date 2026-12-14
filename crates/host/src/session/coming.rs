@@ -20,19 +20,25 @@ pub struct Coming {
     changed: Condvar,
 }
 
+/// Both sides count the texts in the order they were sent, from 1.
 #[derive(Default)]
 struct State {
     announced: u64,
     /// Can be ahead of `announced`: the two come on different streams.
-    arrived: u64,
+    received: u64,
+    /// The last one that was dealt with.
+    done: u64,
     /// Texts up to this one are not waited for any more.
     given_up: u64,
+    /// Texts up to this one were sent before a pause, however late they come.
+    stale: u64,
+    paused: bool,
     over: bool,
 }
 
 impl State {
     fn missing(&self) -> bool {
-        !self.over && self.arrived.max(self.given_up) < self.announced
+        !self.over && self.done.max(self.given_up) < self.announced
     }
 }
 
@@ -41,9 +47,42 @@ impl Coming {
         self.state.lock().unwrap().announced += 1;
     }
 
-    pub fn arrived(&self) {
-        self.state.lock().unwrap().arrived += 1;
+    /// The next text has been received. Returns its number if it may go on the
+    /// clipboard, for `done`.
+    pub fn received(&self) -> Option<u64> {
+        let mut state = self.state.lock().unwrap();
+        state.received += 1;
+        (!state.paused && state.received > state.stale).then_some(state.received)
+    }
+
+    /// The text of this number is on the clipboard, or will never be.
+    pub fn done(&self, number: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.done = state.done.max(number);
         self.changed.notify_all();
+    }
+
+    /// Nobody waits any longer for what was announced, and what is received
+    /// before `resume` is not wanted.
+    pub fn pause(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.paused = true;
+        state.given_up = state.announced;
+        self.changed.notify_all();
+    }
+
+    /// Only texts announced from now on are wanted.
+    pub fn resume(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.paused = false;
+        state.stale = state.announced;
+        state.given_up = state.announced;
+    }
+
+    /// Keeps `received` from going on for as long as what it returns lives.
+    #[cfg(test)]
+    pub fn hold_up(&self) -> impl Sized + '_ {
+        self.state.lock().unwrap()
     }
 
     /// The session is over: whoever waits need not any longer.
@@ -86,6 +125,11 @@ mod tests {
         waiter
     }
 
+    /// The next text comes and goes on the clipboard at once.
+    fn arrive(coming: &Coming) {
+        coming.done(coming.received().expect("wanted"));
+    }
+
     #[test]
     fn a_paste_waits_for_the_text_announced_before_it() {
         let coming = Arc::new(Coming::default());
@@ -93,17 +137,17 @@ mod tests {
         coming.announced();
         coming.announced();
         let paste = waiting(&coming);
-        coming.arrived();
+        arrive(&coming);
         std::thread::sleep(SHORT);
         assert!(!paste.is_finished(), "the second is still to come");
-        coming.arrived();
+        arrive(&coming);
         assert!(paste.join().unwrap());
     }
 
     #[test]
     fn a_text_that_overtakes_its_announcement_is_not_waited_for() {
         let coming = Coming::default();
-        coming.arrived();
+        arrive(&coming);
         coming.announced();
         assert!(!coming.state.lock().unwrap().missing());
     }
@@ -118,8 +162,36 @@ mod tests {
         assert!(!coming.state.lock().unwrap().missing());
         // It comes late; the next one is waited for all the same.
         coming.announced();
-        coming.arrived();
+        arrive(&coming);
         assert!(coming.state.lock().unwrap().missing());
+    }
+
+    #[test]
+    fn a_text_from_before_a_pause_is_not_wanted_however_late_it_comes() {
+        let coming = Coming::default();
+        for _ in 0..3 {
+            coming.announced();
+        }
+        assert_eq!(coming.received(), Some(1));
+        coming.pause();
+        assert_eq!(coming.received(), None, "during the pause");
+        coming.resume();
+        assert_eq!(coming.received(), None, "after it");
+        // One that overtakes its announcement is still the fourth.
+        assert_eq!(coming.received(), Some(4));
+        coming.announced();
+        assert!(coming.state.lock().unwrap().missing(), "only this one is waited for");
+        coming.done(4);
+        assert!(!coming.state.lock().unwrap().missing());
+    }
+
+    #[test]
+    fn a_pause_ends_the_wait_but_not_the_session() {
+        let coming = Arc::new(Coming::default());
+        coming.announced();
+        let paste = waiting(&coming);
+        coming.pause();
+        assert!(paste.join().unwrap());
     }
 
     #[test]

@@ -183,6 +183,7 @@ project, so they are the user's call.
 | M2a | The transport in Rust: STUN, birthday punch, signalling over ssh, encryption, pacing, loss recovery. | built, see "Rust transport" |
 | M2b | Video as datagrams with selective resend and LTR instead of an ordered stream. | built and measured, off by default (`--datagram-video`): see "Video as datagrams" |
 | M2c | Video on a QUIC stream per frame: QUIC resends, the viewer skips ahead with a recovery frame. | built and measured, off by default (`--frame-streams`), recommended as the default: see "A stream per frame" |
+| M2d | Standby: pause without giving up the connection, and resume on it. | done 2026-12-15, see "Standby and Resume" |
 | M3 | Login window (nobody logged in): root LaunchDaemon holding the connection plus a LaunchAgent limited to the `LoginWindow` session. | later |
 | M4 | Lid closed without a display (virtual display), audio, several displays. The clipboard is done, see "Clipboard". | later |
 
@@ -217,8 +218,10 @@ crates/host/               binary macremote-host (runs on the host Mac)
   src/shutdown.rs          on SIGTERM or Ctrl-C the session's connection is closed before exit
   src/session.rs           one viewer connection: wiring of the parts below, adaptation loop
   src/session/io.rs        the connection's threads, what the reader leaves for the loop
+  src/session/user_side.rs input and clipboard messages, and that none crosses a pause; typing.rs: the input thread
+  src/session/standby.rs   the pause itself: the answer to the viewer, the wait, what it cost the path
   src/session/clipboard.rs the host's clipboard for one viewer; coming.rs: keeps a paste behind its text
-  src/capture.rs           ScreenCaptureKit stream, reconfigure on resolution change
+  src/capture.rs           ScreenCaptureKit stream, reconfigure on resolution change; capture/gate.rs: its end
   src/encoder.rs           VideoToolbox HEVC session, forced keyframes
   src/encoder/output.rs    frame bytes and parameter sets out of a sample buffer
   src/encoder/request.rs   forced key and recovery frames until one comes out; options.rs: per-frame options
@@ -228,23 +231,27 @@ crates/host/               binary macremote-host (runs on the host Mac)
   src/sendq.rs             outgoing queue and its backlog age (pure logic, unit tested)
   src/display.rs           which display is the main one and its size, read by a fresh process
   src/session/picture.rs   keeps the capture going when the system stops it or the main display changes
-  src/lock.rs              lock state, waking the display
+  src/lock.rs              lock state, locking the screen; power.rs: waking the display, keeping it or the Mac awake
   src/cf.rs, src/log.rs    CoreFoundation helpers, log lines
 crates/viewer/             binary macremote-viewer (runs on the viewer Mac)
   src/main.rs              argument parsing
   src/app.rs               NSApplication, window, delegate
   src/app/ui.rs            what the main thread holds; switching between the form and the video
   src/app/connect.rs       the form for the host's address, with the recent hosts and the last error
-  src/app/chrome.rs        title-bar pop-up and status text, menus (Disconnect, Edit)
+  src/app/chrome.rs        the window, title-bar pop-up and status text, menus (Disconnect, Edit)
+  src/app/session_menu.rs  pause, resume, disconnect; clipboard_menu.rs; pull_down.rs: what both are made of
+  src/app/standby.rs       what the window shows during a pause
   src/recent.rs            hosts connected to before (unit tested)
   src/display.rs           AVSampleBufferDisplayLayer, building CMSampleBuffers
   src/input.rs             the content view: NSEvent capture, mapping to proto messages
-  src/net.rs               connection and its threads; net/receive.rs: stream and datagrams in; net/frames.rs: streams
+  src/net.rs               which connection there is; net/serve.rs: one connection and its threads;
+                           net/standby.rs: pausing it; net/receive.rs: stream and datagrams in; net/frames.rs: streams
                            per frame in; net/decode.rs: the decoder thread, decode/queue.rs: what waits for it;
                            net/outbox.rs: the way to one host; net/target.rs: which host is wanted;
                            net/route.rs: ssh and the check of a typed address; net/signin.rs: sending the user to
                            the browser when Tailscale wants a sign-in
   src/display/check.rs     decoder without a picture, for the viewer without a window
+  src/awake.rs             keeps this Mac awake during a pause
   src/stats.rs             frame delay measurement, feedback (pure logic, unit tested)
 scripts/
   common.sh                peer, signing identity (override with MACREMOTE_* variables)
@@ -1244,6 +1251,135 @@ Medians, with the lowest and highest run in brackets:
   than 100 ms late, against 1 of 4200 over 70 s on 2026-12-03 with the Python tunnel.
 - The direct round trip was 24 ms, against 11-16 ms on 2026-12-03. Not looked into.
 - Not measured: Tailscale with a direct connection of its own, and the real app through Tailscale.
+
+## Standby and Resume (2026-12-14)
+
+The user leaves for a while: both displays may sleep, the host can be locked, and the direct path stays,
+so that coming back needs no ssh, STUN, birthday punch or handshake. The task is `tasks/standby.md`.
+
+### Design
+
+- Protocol version 5: `Pause` (with or without locking) and `Resume` to the host, answered with `Paused`
+  and `Resumed`, all on the ordered stream. Each waits for the answer to the one before. A new viewer
+  still takes hosts from version 2 on and leaves Pause disabled before version 5; an older viewer
+  refuses a version 5 host, so both Macs have to be updated.
+- Only the ordered stream keeps its order, so `Paused` says what came before it elsewhere: the number of
+  the first video frame after the pause, and how many clipboard messages the host had begun to send. The
+  viewer drops whatever is below these, also when it arrives after `Resumed`. In the other direction the
+  host counts the texts that were announced (`ClipboardComing`) before `Resume`.
+- Viewer: the pause closes the outbox, the way to the host that everything which has to wait for something
+  holds on to. What is sent through it later is lost, and the resume opens a new one. The decoder thread
+  takes the picture away itself, after the one it may be working on.
+- Host: the reader thread stops input and clipboard at once, drops what still waits and lets go of every
+  key and button. The loop then stops capture and encoder, locks if asked to, and answers. Nothing is sent
+  in the pause but a `State` when the screen is locked or unlocked. On `Resume` it wakes the display and
+  goes the way of a lost capture: the display's size is read again, and the new encoder session starts
+  with its parameter sets and a key frame. Keys are now let go at the end of every session too.
+- Sleep: both sides hold `PreventUserIdleSystemSleep` in the pause and the host lets go of
+  `PreventUserIdleDisplaySleep`. Both end with the pause or the connection, and with the process.
+- The keep-alives are QUIC's own, every 2 s from both ends.
+- Locking uses `SACLockScreenImmediate` of the private `login.framework`, as there is no public call. The
+  screen counts as locked only when `CGSSessionScreenIsLocked` says so within 3 s; otherwise the viewer shows
+  in orange that the host is not locked. The pause goes on all the same.
+- A connection that ends in the pause is not opened again by itself: that would wake the host's display
+  and show its screen while nobody is there. The viewer returns to the form and says why.
+- The pause is no proof that the path carries more, so the bitrate is kept and has to be proven again.
+
+A review of the branch found eight places where this did not hold, most of them in the moment between two
+steps. What follows from it:
+
+- `Resumed` means that the capture runs, not that it was tried: while the display is not there yet the host
+  goes on trying every 2 s, and the viewer stays at "Resuming…" without giving keys and pointer back.
+  There is no time limit; Disconnect works meanwhile.
+- The host answers `Pause` only after the input thread has finished the event it was at and let go of
+  everything. Closing a capture waits for the picture that is just being handed to the encoder
+  (`capture/gate.rs`): after a pause and a resume it would have passed for a new one.
+- A text and what it belongs to are settled under one lock, the one a pause takes too: on the host the
+  text's number and its stretch between two pauses, on the viewer the message's number and the outbox.
+- Nothing on the clipboard's thread keeps a session's stretch alive. macOS can hold that thread up in a
+  read for minutes, and a text waiting behind it would have been put on the clipboard after the session.
+- That the host could not lock its screen is also said to a user who resumes before the host has answered:
+  while it resumes, and in the title bar for 3 s afterwards.
+- A connection lost while resuming leaves this Mac's cursor visible until there is a host again.
+
+Not closed: a text whose writing to the clipboard has begun when the pause comes is still written. That is
+one call to macOS, and it counts as before the pause.
+
+Found on the way: after a failed first attempt the viewer showed the error and tried again every three
+seconds all the same, also with a Tailscale sign-in left open. `Target::holds` did not know that the host
+had been given up. Fixed.
+
+### What was checked
+
+Host and viewer on one Mac over loopback, with a local STUN server, a stand-in for ssh, pasteboards of
+their own and drawn pictures instead of the screen; the rest is the real code, hardware encoder included.
+
+| | Result |
+| --- | --- |
+| Pause and resume three times, in each of the three ways video can travel | no frame in the pause, none lost, no recovery asked for |
+| From Resume to the first new picture | 75 to 108 ms, most of it the loop's tick and the drawing |
+| 310 s of standby | the same connection; 308 packets and 10.6 KB sent, 10.6 KB received, about 34 bytes/s each way |
+| 1 MB of text under way in both directions when the pause begins, 8 times | all 16 dropped; the next text arrived within 4 ms each way |
+| Clipboard sync on, something copied on both Macs in the pause | neither passed on; sync went on afterwards |
+| The host stopped, or killed, in the pause | one message and no new attempt; `pmset -g assertions` lists neither process |
+| The window | form, video, pause, resume, failed lock and disconnect, rendered from the real window |
+
+Once more after the fixes of the review, in the same way, with locking and posting of input replaced by log
+lines as well. The pictures carry a mark that says which capture drew them, read from the decoded picture:
+
+| | Result |
+| --- | --- |
+| Pause and resume three times, in each of the three ways video can travel; in the second pause a picture is held up on its way to the encoder for 0.7 s | no picture in the pause, after it only those of the new capture, none lost or refused |
+| From Resume to the first new picture | 124 to 134 ms |
+| The capture does not start after Resume for 6 s | three tries, the viewer stays at "Resuming…", then goes on over the same connection; Disconnect works meanwhile |
+| Two keys and a button held, the pause in the 50 ms in which the input thread looks at its first event | all three let go 83 ms before `Paused`; a key sent in the pause is never pressed |
+| The lock fails, and the user resumes before that is known | the warning is in the window while it resumes and in the title bar after it |
+| A read of the host's clipboard held up as by a question from macOS, with a text waiting behind it, across the end of the session and across a pause | the text is not written; the next one is |
+| 1 MB under way both ways when the pause begins, 8 times; sync on with copies on both Macs in the pause | nothing crosses; sync goes on afterwards |
+| 310 s of standby | the same connection; 307 packets and 10.6 KB sent; both hold only `PreventUserIdleSystemSleep` |
+| The connection lost while resuming, in the real window | this Mac's cursor stays visible, and is hidden again once there is a host; without the fix it was hidden |
+
+Unit tests cover delayed messages, the failed lock, hosts that cannot pause, and the end of the connection
+in every state. Undoing each of 18 parts of the design in a copy made a test fail for 17; the other only ends
+the polling of the host's clipboard, of which nothing is told anyway.
+
+On the real pair, across both NATs, with the new host installed (macOS 27.3, both permissions kept) and a
+viewer without a window driven by a script. The host's screen was locked before and stayed so; its display is
+3840x2160, the video went on the ordered stream at 58 fps:
+
+| | Result |
+| --- | --- |
+| Pause for 5 s, 30 s and 966 s | the same connection each time, no signalling, STUN or punch; no frame lost or refused |
+| The host's display in the longest one | off for 15 min 42 s by itself, woken by Resume |
+| From Resume to the first new picture | 202, 494 and 511 ms, the last with the display asleep |
+| Traffic in 966 s | 957 packets and 33.0 KB sent, 33.2 KB received, about 34 bytes/s each way |
+| What keeps the host awake | `PreventUserIdleSystemSleep` in the pause, neither of the two after the session |
+| Frame delay after the longest pause | median 8 ms, p95 49 ms, worst 233 ms; before it p95 was 12 ms |
+
+Then with the window, the user having unlocked the host. What arrives there was read from the event counters of
+its window server:
+
+| | Result |
+| --- | --- |
+| Pause and Lock Host on an unlocked Mac | locked for real, `locked: true, lock_failed: false`; Resume showed the lock screen and the user unlocked it |
+| Keys, pointer and clicks after Resume | done; a key sent through the window was pressed and released once |
+| A key sent in the pause | not done, nor after Resume; no key or button was left held |
+| Both displays asleep, the host locked by Pause and Lock Host (the user's trial, 2026-12-15) | a pause of 1532 s, the host's display off for 25 min and the viewer's for 20 min 49 s; Resume went on over the same connection, 52 KB each way in the pause |
+| Disconnect from standby | the window went to the form, the host ended the session, neither Mac was kept awake, nothing connected again by itself; Connect worked afterwards |
+
+A second viewer that connects meanwhile waits 15 s and then says "no answer from the other side": the host
+serves one at a time, a paused one too, and says nothing to the next.
+
+### Not checked
+
+- A screen that macOS does not lock when asked: only with a stand-in.
+- That the Macs go to sleep as usual afterwards; only that nothing is held any more.
+- Keys held down at the moment of the pause on a real host.
+- A real capture that does not start after Resume: only with a stand-in for the capture.
+
+To repeat it on the real pair, choose Pause and Lock Host, wait, and Resume. The host's log then has
+`Paused {…}` and `resumed after … of standby` with the packets and bytes of the pause, and no line about
+signalling or a direct path in between. The viewer prints `resumed: the first picture came after … ms`.
 
 ## Order of work and what "done" means
 

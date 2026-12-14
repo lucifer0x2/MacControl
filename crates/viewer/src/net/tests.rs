@@ -1,7 +1,9 @@
 //! A stand-in for a connection, for the tests of what goes to its host.
 
+use super::outbox::Way;
 use super::*;
-use std::sync::mpsc::Sender;
+use std::io::Write;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 /// What was sent to one host.
 pub struct Sent {
@@ -24,7 +26,9 @@ impl Write for Bulk {
 /// Connects `link` to a host of `version`, in place of the one it had.
 pub fn connect(link: &Link, version: u16) -> Sent {
     let ((to_messages, messages), (to_bulk, bulk)) = (mpsc::channel(), mpsc::channel());
-    let outbox = Outbox::new(to_messages, Bulk(to_bulk));
+    let way = Way::new(to_messages, Bulk(to_bulk));
+    let outbox = Outbox::new(way.clone());
+    link.standby_connected(way);
     link.decoding.open(&outbox);
     *link.outbox.lock().unwrap() = Some(outbox);
     let mut live = link.live.lock().unwrap();

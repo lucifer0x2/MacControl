@@ -13,6 +13,8 @@ const T_VIDEO_CONFIG: u8 = 2;
 const T_VIDEO_FRAME: u8 = 3;
 const T_STATE: u8 = 4;
 const T_NO_CLIPBOARD: u8 = 5;
+const T_PAUSED: u8 = 6;
+const T_RESUMED: u8 = 7;
 const T_INPUT: u8 = 16;
 const T_MAX_RESOLUTION: u8 = 17;
 const T_FEEDBACK: u8 = 18;
@@ -23,6 +25,8 @@ const T_CONFIRM: u8 = 22;
 const T_REQUEST_CLIPBOARD: u8 = 23;
 const T_WATCH_CLIPBOARD: u8 = 24;
 const T_CLIPBOARD_COMING: u8 = 25;
+const T_PAUSE: u8 = 26;
+const T_RESUME: u8 = 27;
 const T_CLIPBOARD: u8 = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +88,13 @@ impl Message {
                 out.push(*locked as u8);
                 out.extend(bitrate_bps.to_be_bytes());
             }
+            Message::Paused { first_frame, clipboard_sent, locked, lock_failed } => {
+                out.push(T_PAUSED);
+                out.extend(first_frame.to_be_bytes());
+                out.extend(clipboard_sent.to_be_bytes());
+                out.extend([*locked as u8, *lock_failed as u8]);
+            }
+            Message::Resumed { locked } => out.extend([T_RESUMED, *locked as u8]),
             Message::Input(event) => {
                 out.push(T_INPUT);
                 encode_input(event, &mut out);
@@ -124,6 +135,8 @@ impl Message {
             Message::RequestClipboard => out.push(T_REQUEST_CLIPBOARD),
             Message::WatchClipboard { on } => out.extend([T_WATCH_CLIPBOARD, *on as u8]),
             Message::ClipboardComing => out.push(T_CLIPBOARD_COMING),
+            Message::Pause { lock_screen } => out.extend([T_PAUSE, *lock_screen as u8]),
+            Message::Resume => out.push(T_RESUME),
             Message::NoClipboard(why) => out.extend([
                 T_NO_CLIPBOARD,
                 match why {
@@ -167,6 +180,13 @@ impl Message {
                 data: r.rest().to_vec(),
             },
             T_STATE => Message::State { locked: r.flag("locked")?, bitrate_bps: r.u32()? },
+            T_PAUSED => Message::Paused {
+                first_frame: r.u32()?,
+                clipboard_sent: r.u32()?,
+                locked: r.flag("locked")?,
+                lock_failed: r.flag("lock failed")?,
+            },
+            T_RESUMED => Message::Resumed { locked: r.flag("locked")? },
             T_INPUT => Message::Input(decode_input(&mut r)?),
             T_MAX_RESOLUTION => Message::MaxResolution {
                 cap: MaxRes::from_wire(r.u8()?).ok_or(DecodeError::BadValue("max resolution"))?,
@@ -193,6 +213,8 @@ impl Message {
             T_REQUEST_CLIPBOARD => Message::RequestClipboard,
             T_WATCH_CLIPBOARD => Message::WatchClipboard { on: r.flag("watch clipboard")? },
             T_CLIPBOARD_COMING => Message::ClipboardComing,
+            T_PAUSE => Message::Pause { lock_screen: r.flag("lock screen")? },
+            T_RESUME => Message::Resume,
             T_NO_CLIPBOARD => Message::NoClipboard(match r.u8()? {
                 0 => NoClipboard::Nothing,
                 1 => NoClipboard::TooLong,

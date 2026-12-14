@@ -7,12 +7,16 @@ mod io;
 mod outgoing;
 mod picture;
 mod report;
+mod standby;
+mod typing;
 mod usage;
+mod user_side;
 mod video;
 
 use crate::adapt::{Controller, Signals, Target};
-use crate::capture::{self, CaptureConfig};
+use crate::capture::{Capture, CaptureConfig};
 use crate::encoder::Encoder;
+use crate::power::{self, Awake};
 use crate::{display, lock, log};
 use io::{Inbox, Threads};
 use macremote_proto::{Message, PROTOCOL_VERSION};
@@ -20,6 +24,7 @@ use macremote_transport::Connection;
 use outgoing::{Outgoing, Queue};
 use picture::Picture;
 use report::Reporter;
+use standby::Ask;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -54,8 +59,8 @@ pub struct Options {
 }
 
 pub fn run(connection: Connection, options: Options) -> Result<(), String> {
-    lock::declare_user_activity();
-    let _awake = lock::DisplayAwake::hold();
+    power::declare_user_activity();
+    let mut awake = Awake::display();
     let mut native = display::size_when_there().ok_or("cannot read the main display's size")?;
     let started = Instant::now();
     let queue = Arc::new(Queue::default());
@@ -76,18 +81,19 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
     let video = Video::new(queue.clone(), options.video, connection.frames.clone(), fps.clone(), started);
     let encoder = Arc::new(Encoder::new(target.bitrate_bps, target.fps, options.chroma_444, video.sink()));
     let skipped = Arc::new(AtomicU64::new(0));
-    let picture_sink = || -> capture::FrameSink {
+    let capture = |config| {
         let (encoder, queue, skipped) = (encoder.clone(), queue.clone(), skipped.clone());
-        Box::new(move |image| {
+        let sink = move |image: &_| {
             if queue.backlog_ms() > SKIP_BACKLOG_MS {
                 skipped.fetch_add(1, Relaxed);
             } else {
                 encoder.encode(image, started.elapsed().as_micros() as u64);
             }
-        })
+        };
+        Capture::start(config, Box::new(sink))
     };
     let config = |t: &Target| CaptureConfig { width: t.width, height: t.height, fps: t.fps, bgra: options.chroma_444 };
-    let mut picture = Picture::start(config(&target), picture_sink)?;
+    let mut picture = Picture::start(config(&target), capture)?;
     let threads = Threads::spawn(connection, queue.clone(), inbox.clone(), video.clone(), encoder.clone(), started)
         .map_err(|e| e.to_string())?;
     log::info(&format!(
@@ -103,6 +109,29 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
     let mut last_delay = None;
     while !inbox.closed.load(SeqCst) {
         std::thread::sleep(TICK);
+        if let Ok(Ask::Pause { lock_screen, clipboard_sent }) = threads.asks.try_recv() {
+            let first_frame = video.pause();
+            picture.stop();
+            encoder.pause();
+            // The display may go to sleep now, the Mac may not.
+            awake.change(Awake::system());
+            let lock_failed = lock_screen && !lock::lock_screen();
+            locked = lock::is_locked();
+            let paused = Message::Paused { first_frame, clipboard_sent, locked, lock_failed };
+            if !standby::hold(paused, &queue, &threads, &mut locked) {
+                break;
+            }
+            power::declare_user_activity();
+            awake.change(Awake::display());
+            // What was measured before the pause says nothing about now.
+            (usage, last_delay) = (Usage::default(), None);
+            *inbox.feedback.lock().unwrap() = None;
+            encoder.resume();
+            video.resume();
+            let now = started.elapsed().as_millis() as u64;
+            controller.resume(now);
+            (last_adapt, last_log) = (now, now);
+        }
         let now = started.elapsed().as_millis() as u64;
         if inbox.keyframe_wanted.swap(false, SeqCst) {
             encoder.request_keyframe();
@@ -160,14 +189,13 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
         if restart {
             picture.restart(now, config(&target));
         }
-        let now_locked = lock::is_locked();
-        if now_locked != locked || now - last_state >= STATE_EVERY_MS {
-            if now_locked != locked {
-                log::info(&format!("screen {}", if now_locked { "locked" } else { "unlocked" }));
-            }
-            locked = now_locked;
+        if lock::changed(&mut locked) || now - last_state >= STATE_EVERY_MS {
             last_state = now;
             queue.push(Outgoing::Message(Message::State { locked, bitrate_bps: target.bitrate_bps }.encode()));
+        }
+        if picture.came_back() {
+            // Not before: the viewer gives the user keys and pointer back for it.
+            queue.push(Outgoing::Message(Message::Resumed { locked }.encode()));
         }
         if now - last_log >= LOG_EVERY_MS {
             let path = threads.handle().report();

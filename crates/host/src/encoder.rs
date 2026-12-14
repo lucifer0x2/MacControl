@@ -77,6 +77,7 @@ struct State {
     last_picture: Option<(Picture, Instant)>,
     /// Tokens confirmed by the viewer and not yet passed to the encoder.
     confirmed: Vec<i64>,
+    paused: bool,
 }
 
 pub struct Encoder {
@@ -89,13 +90,8 @@ pub struct Encoder {
 
 impl Encoder {
     pub fn new(bitrate: u32, fps: u32, chroma_444: bool, sink: EncodedSink) -> Encoder {
-        Encoder {
-            state: Mutex::new(State { session: None, bitrate, fps, last_picture: None, confirmed: Vec::new() }),
-            requests: Arc::default(),
-            counters: Arc::default(),
-            sink,
-            chroma_444,
-        }
+        let state = State { session: None, bitrate, fps, last_picture: None, confirmed: Vec::new(), paused: false };
+        Encoder { state: Mutex::new(state), requests: Arc::default(), counters: Arc::default(), sink, chroma_444 }
     }
 
     pub fn counters(&self) -> Arc<Counters> {
@@ -135,6 +131,19 @@ impl Encoder {
         }
     }
 
+    /// Forgets the last picture and takes none until `resume`. What comes out
+    /// then starts with a keyframe and new parameter sets.
+    pub fn pause(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.paused = true;
+        state.last_picture = None;
+        close(state.session.take());
+    }
+
+    pub fn resume(&self) {
+        self.state.lock().unwrap().paused = false;
+    }
+
     /// ScreenCaptureKit sends nothing while the screen is still, so a pending
     /// keyframe or recovery would wait for the next change. Call this
     /// regularly: it encodes the last picture again when one is wanted and
@@ -155,6 +164,9 @@ impl Encoder {
     pub fn encode(&self, image: &CVPixelBuffer, capture_us: u64) {
         let size = (CVPixelBufferGetWidth(image) as u32, CVPixelBufferGetHeight(image) as u32);
         let mut state = self.state.lock().unwrap();
+        if state.paused {
+            return;
+        }
         state.last_picture = Some((Picture(image.into()), Instant::now()));
         if state.session.as_ref().is_none_or(|s| s.size != size) {
             close(state.session.take());

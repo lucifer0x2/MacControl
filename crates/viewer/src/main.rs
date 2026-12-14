@@ -1,6 +1,7 @@
 //! MacRemote viewer: shows the host's screen in a window and sends it input.
 
 mod app;
+mod awake;
 mod display;
 mod input;
 mod net;

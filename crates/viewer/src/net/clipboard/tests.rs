@@ -93,9 +93,9 @@ fn the_hosts_clipboard_is_taken_once_for_every_time_it_was_asked_for() {
         link.fetch_clipboard();
     }
     assert_eq!(sent.messages(), vec![Message::RequestClipboard; 3]);
-    link.on_host_clipboard("first".into());
-    link.on_no_host_clipboard(NoClipboard::Nothing);
     let host = link.clipboard_host().unwrap();
+    link.on_host_clipboard(&host, "first".into());
+    link.on_no_host_clipboard(&host, NoClipboard::Nothing);
     assert!(host.clipboard_answered(), "the third is still to come");
     assert!(!host.clipboard_answered(), "a fourth would be unasked");
 }

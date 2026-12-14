@@ -65,6 +65,8 @@ pub struct Video {
     next_number: AtomicU32,
     /// The newest key or recovery frame produced; -1 before the first.
     last_restart: AtomicI64,
+    /// Held while a frame is numbered and queued, so that none slips past a pause.
+    paused: Mutex<bool>,
 }
 
 impl Video {
@@ -86,6 +88,7 @@ impl Video {
             epoch,
             next_number: AtomicU32::new(0),
             last_restart: AtomicI64::new(-1),
+            paused: Mutex::new(false),
         })
     }
 
@@ -98,6 +101,10 @@ impl Video {
     /// frame travels with a `VideoConfig`, so the viewer can start decoding
     /// at any key frame.
     fn on_encoded(&self, frame: EncodedFrame) {
+        let paused = self.paused.lock().unwrap();
+        if *paused {
+            return;
+        }
         let number = self.next_number.fetch_add(1, Relaxed);
         let config = frame.keyframe.then(|| Message::VideoConfig {
             width: frame.width,
@@ -107,7 +114,7 @@ impl Video {
         });
         if self.mode == VideoMode::Stream {
             if let Some(config) = config {
-                self.queue.push(Outgoing::Message(config.encode()));
+                self.queue.push(Outgoing::VideoMessage(config.encode()));
             }
             let message = Message::VideoFrame {
                 number,
@@ -115,7 +122,7 @@ impl Video {
                 keyframe: frame.keyframe,
                 data: frame.data,
             };
-            self.queue.push(Outgoing::Message(message.encode()));
+            self.queue.push(Outgoing::VideoMessage(message.encode()));
             return;
         }
         let kind = match (frame.keyframe, frame.refreshed) {
@@ -140,6 +147,24 @@ impl Video {
             None => frame.data,
         };
         self.queue.push(Outgoing::Frame { info, token: frame.ltr_token, body });
+    }
+
+    /// From now on nothing the encoder makes goes out, and what is on its way
+    /// is dropped where that is still possible. Returns the number the first
+    /// frame after the pause will have.
+    pub fn pause(&self) -> u32 {
+        *self.paused.lock().unwrap() = true;
+        let first = self.next_number.load(Relaxed);
+        self.frames.abandon_below(first as u64);
+        self.queue.discard(Outgoing::is_video);
+        // Nor is anything sent again, or built on what the viewer confirms late.
+        *self.sent.lock().unwrap() = SentFrames::default();
+        self.awaiting_restart.store(false, SeqCst);
+        first
+    }
+
+    pub fn resume(&self) {
+        *self.paused.lock().unwrap() = false;
     }
 
     /// The viewer asked for fragments again.

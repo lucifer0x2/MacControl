@@ -4,7 +4,7 @@
 use crate::args::Args;
 use crate::shutdown::{self, Current};
 use crate::status_file::{self, HostStatus};
-use crate::{agent, capture, display, input, lock, log, other_host, session};
+use crate::{agent, capture, display, input, lock, log, other_host, power, session};
 use macremote_transport::local;
 
 /// `options` is the command line the host was started with, for the status file.
@@ -60,7 +60,7 @@ pub fn run(args: Args, options: &[String]) -> ! {
         log::info("a viewer is signalling; opening the direct path");
         // Opening it takes seconds, enough for a sleeping display to wake and
         // become the main one again before the session looks at it.
-        lock::declare_user_activity();
+        power::declare_user_activity();
         match macremote_transport::answer(channel, &args.transport, &|line| log::info(line)) {
             Ok(connection) => {
                 let peer = connection.handle.peer();

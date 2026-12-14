@@ -32,6 +32,8 @@ pub fn load_keyboard_layout() {
 pub struct Injector {
     source: Option<CFRetained<CGEventSource>>,
     held: u8,
+    /// Keys that are down, in the order they were pressed.
+    keys: Vec<u16>,
     last: CGPoint,
     /// Whether this session has looked at what its first pointer event did.
     checked: bool,
@@ -79,24 +81,39 @@ fn check_key_characters(source: Option<&CGEventSource>) {
     }
 }
 
+/// Keeps `held` in step with a key event. A key that repeats is down once.
+fn note_key(held: &mut Vec<u16>, code: u16, down: bool) {
+    held.retain(|other| *other != code);
+    if down {
+        held.push(code);
+    }
+}
+
 impl Injector {
     pub fn new() -> Injector {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
         check_key_characters(source.as_deref());
-        Injector { source, held: 0, last: CGPoint { x: 0.0, y: 0.0 }, checked: false }
+        Injector { source, held: 0, keys: Vec::new(), last: CGPoint { x: 0.0, y: 0.0 }, checked: false }
     }
 
     pub fn handle(&mut self, event: InputEvent) {
         match event {
-            InputEvent::Key { code, down, flags } => self.key(code, down, flags),
+            InputEvent::Key { code, down, flags } => {
+                note_key(&mut self.keys, code, down);
+                self.key(code, down, flags);
+            }
             InputEvent::Pointer { x, y, buttons, clicks } => self.pointer(x, y, buttons, clicks),
             InputEvent::Scroll { dx, dy, precise } => self.scroll(dx, dy, precise),
         }
     }
 
-    /// Releases every button still held, so a dropped connection cannot leave
-    /// the host in the middle of a drag.
+    /// Releases every key and button still held, so that neither a pause nor a
+    /// dropped connection leaves the host with a key down or in mid-drag. The
+    /// last key goes first: a modifier is pressed before what it modifies.
     pub fn release_all(&mut self) {
+        for code in std::mem::take(&mut self.keys).into_iter().rev() {
+            self.key(code, false, 0);
+        }
         if self.held != 0 {
             let (x, y) = self.normalised(self.last);
             self.pointer(x, y, 0, 1);
@@ -182,5 +199,23 @@ impl Injector {
             ((at.x - bounds.origin.x) / (bounds.size.width - 1.0).max(1.0)) as f32,
             ((at.y - bounds.origin.y) / (bounds.size.height - 1.0).max(1.0)) as f32,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_held_are_those_pressed_and_not_released() {
+        let mut held = Vec::new();
+        // Command, then C, which repeats; Shift comes and goes.
+        for (code, down) in [(55, true), (8, true), (8, true), (56, true), (56, false)] {
+            note_key(&mut held, code, down);
+        }
+        assert_eq!(held, [55, 8]);
+        note_key(&mut held, 3, false);
+        note_key(&mut held, 55, false);
+        assert_eq!(held, [8]);
     }
 }

@@ -45,13 +45,13 @@ impl Target {
         state.wanted.clone().expect("waited for it")
     }
 
-    /// Whether `generation` is still what is wanted.
+    /// Whether `generation` is still what is wanted, and was not given up.
     pub fn holds(&self, generation: u64) -> bool {
-        self.state.lock().unwrap().generation == generation
+        self.state.lock().unwrap().wanted.as_ref().is_some_and(|wanted| wanted.generation == generation)
     }
 
-    /// Waits `timeout` unless what is wanted changes first. Returns whether
-    /// `generation` still holds.
+    /// Waits `timeout` unless something else is wanted first. Returns whether it
+    /// waited to the end.
     pub fn pause(&self, generation: u64, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut state = self.state.lock().unwrap();
@@ -116,5 +116,14 @@ mod tests {
         target.give_up(new.generation);
         assert!(target.pause(new.generation, Duration::from_millis(1)), "nothing changed the generation");
         assert!(target.state.lock().unwrap().wanted.is_none());
+    }
+
+    #[test]
+    fn what_was_given_up_is_not_tried_again() {
+        let target = Target::default();
+        target.set(Some(route("a@b")), false);
+        let generation = target.wait().generation;
+        target.give_up(generation);
+        assert!(!target.holds(generation));
     }
 }

@@ -262,7 +262,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "macremote-clipboard"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "macremote-proto",
  "objc2",
@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "macremote-host"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -293,11 +293,11 @@ dependencies = [
 
 [[package]]
 name = "macremote-proto"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "macremote-transport"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "libc",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "macremote-viewer"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2",
  "dispatch2",

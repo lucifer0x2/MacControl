@@ -45,6 +45,13 @@ impl DelayTracker {
         self.bytes = self.bytes.saturating_add(bytes as u32);
     }
 
+    /// The next frame is compared with those after it, not with earlier ones:
+    /// the clocks may have drifted apart during a long pause.
+    pub fn start_afresh(&mut self) {
+        *self = DelayTracker { summary: std::mem::take(&mut self.summary), ..DelayTracker::default() };
+        self.summary.pause();
+    }
+
     /// Frames that could not be shown, and frames shown only after fragments
     /// were sent again.
     pub fn on_losses(&mut self, lost: u32, repaired: u32) {
@@ -163,6 +170,19 @@ mod tests {
         t.take_feedback();
         t.on_frame(now + 1, now + 1 + 61_000, 1);
         assert_eq!(t.take_feedback().delay_max_ms, 0);
+    }
+
+    #[test]
+    fn after_a_pause_delays_are_measured_anew_and_the_pause_is_no_stall() {
+        let mut t = DelayTracker::default();
+        t.on_frame(0, 1_000, 1);
+        t.on_losses(1, 0);
+        t.start_afresh();
+        // Two seconds later, and the clocks are 300 ms further apart.
+        t.on_frame(2_000_000, 2_301_000, 1);
+        assert_eq!(t.take_feedback(), Feedback { frames: 1, bytes: 1, ..Feedback::default() });
+        let summary = t.summary().to_string();
+        assert!(summary.starts_with("2 frames:") && summary.contains("| 0 pauses"), "{summary}");
     }
 
     #[test]

@@ -1,13 +1,15 @@
 //! Message types. See `codec` for the byte layout.
 
 /// Bumped whenever the byte layout changes; sent in `Hello`.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 /// The oldest host a viewer still gets along with. It knows nothing of the
 /// clipboard, and takes a message it does not know for a broken connection.
 pub const OLDEST_HOST_VERSION: u16 = 2;
 /// The first version with the clipboard as it is now. Version 3, which was
 /// never released, had the text on the stream with everything else.
 pub const CLIPBOARD_SINCE: u16 = 4;
+/// The first version that can pause a session and go on with it later.
+pub const STANDBY_SINCE: u16 = 5;
 
 /// The longest text for a clipboard, in bytes of UTF-8. Longer text is neither
 /// sent nor taken.
@@ -143,6 +145,22 @@ pub enum Message {
         locked: bool,
         bitrate_bps: u32,
     },
+    /// The answer to `Pause`: nothing is captured or sent any more. What left
+    /// before it on another way can still arrive, even after `Resumed`, and is
+    /// told by the two counts.
+    Paused {
+        /// Every video frame with a lower number is from before the pause.
+        first_frame: u32,
+        /// How many messages about the clipboard the host had begun to send.
+        clipboard_sent: u32,
+        locked: bool,
+        /// The viewer asked for the lock and the screen did not lock.
+        lock_failed: bool,
+    },
+    /// The answer to `Resume`: the display was woken and is captured again.
+    Resumed {
+        locked: bool,
+    },
     // viewer -> host
     Input(InputEvent),
     /// `view_width` and `view_height` are the viewer's video area in pixels,
@@ -180,6 +198,13 @@ pub enum Message {
     /// A `Clipboard` for the host is on its way. That one travels apart from
     /// the input and may take longer, so a paste after this has to wait for it.
     ClipboardComing,
+    /// Stop the video, let go of every key and button, and keep the connection.
+    /// The viewer sends nothing but `MaxResolution` from here to `Resume`, which
+    /// it sends only after `Paused` has come.
+    Pause {
+        lock_screen: bool,
+    },
+    Resume,
     // Next to the stream, where large data holds nothing else up:
     // host -> viewer
     NoClipboard(NoClipboard),

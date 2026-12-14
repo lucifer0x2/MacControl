@@ -41,3 +41,19 @@ fn a_low_target_recovers_on_a_still_screen_up_to_the_start_bitrate() {
 fn without_a_measurement_the_target_rises_as_before() {
     assert_eq!(after_a_calm_minute(20_000_000, None), MAX_BITRATE);
 }
+
+#[test]
+fn a_pause_is_no_proof_for_a_higher_bitrate() {
+    let mut c = Controller::new((3024, 1964), 0);
+    let before = c.target().bitrate_bps;
+    for pause in 1..=5u64 {
+        let resumed = pause * 600_000;
+        c.resume(resumed);
+        // What is used is not known at first, and then little.
+        c.update(resumed + 250, Signals { used_bps: None, ..Signals::default() });
+        for step in 4..40 {
+            c.update(resumed + step * 250, Signals { used_bps: Some(500_000), ..Signals::default() });
+        }
+        assert_eq!(c.target().bitrate_bps, before);
+    }
+}

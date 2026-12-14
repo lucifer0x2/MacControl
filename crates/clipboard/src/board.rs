@@ -32,10 +32,14 @@ pub struct Board {
 impl Board {
     /// The general pasteboard, the one Copy and Paste use.
     pub fn open() -> Board {
-        Board::new(match std::env::var(NAME_VARIABLE) {
-            Ok(name) => NSPasteboard::pasteboardWithName(&NSString::from_str(&name)),
-            Err(_) => NSPasteboard::generalPasteboard(),
-        })
+        match std::env::var(NAME_VARIABLE) {
+            Ok(name) => Board::named(&name),
+            Err(_) => Board::new(NSPasteboard::generalPasteboard()),
+        }
+    }
+
+    pub fn named(name: &str) -> Board {
+        Board::new(NSPasteboard::pasteboardWithName(&NSString::from_str(name)))
     }
 
     pub fn new(inner: Retained<NSPasteboard>) -> Board {

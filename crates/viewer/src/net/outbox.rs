@@ -5,34 +5,72 @@ use std::io::Write;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-/// The link holds it while the connection lasts. Whoever has to wait for
-/// something first keeps a `Weak`: what they send then reaches the host it was
-/// meant for or nobody, never the host of the next connection.
-pub(super) struct Outbox {
-    /// Encoded messages for the writer thread, which ends with this.
+/// What leads to one host, as long as the connection lasts.
+#[derive(Clone)]
+pub(super) struct Way {
+    /// Encoded messages for the writer thread, which ends with the last of these.
     messages: Sender<Vec<u8>>,
     /// For the clipboard's text, which would hold up the messages.
-    bulk: Mutex<Box<dyn Write + Send>>,
-    /// Requests for the clipboard that the host has not answered yet.
-    clipboard_requests: Mutex<u32>,
+    bulk: Arc<Mutex<Box<dyn Write + Send>>>,
 }
 
-impl Outbox {
-    pub fn new(messages: Sender<Vec<u8>>, bulk: impl Write + Send + 'static) -> Arc<Outbox> {
-        Arc::new(Outbox { messages, bulk: Mutex::new(Box::new(bulk)), clipboard_requests: Mutex::new(0) })
+impl Way {
+    pub fn new(messages: Sender<Vec<u8>>, bulk: impl Write + Send + 'static) -> Way {
+        Way { messages, bulk: Arc::new(Mutex::new(Box::new(bulk))) }
     }
 
     /// Returns at once. A failed write is left for the reader thread to notice.
     pub fn send(&self, message: &Message) {
         let _ = self.messages.send(message.encode());
     }
+}
+
+/// The link holds it from the start of the connection, or from the end of a
+/// pause, to the next pause or the end. Whoever has to wait for something first
+/// keeps a `Weak`: what they send then reaches the host it was meant for, and
+/// in the stretch it was meant for, or nobody.
+pub(super) struct Outbox {
+    /// `None` once it is closed.
+    way: Mutex<Option<Way>>,
+    /// Requests for the clipboard that the host has not answered yet.
+    clipboard_requests: Mutex<u32>,
+}
+
+impl Outbox {
+    pub fn new(way: Way) -> Arc<Outbox> {
+        Arc::new(Outbox { way: Mutex::new(Some(way)), clipboard_requests: Mutex::new(0) })
+    }
+
+    /// Nothing leaves through it after this, whoever still holds it.
+    pub fn close(&self) {
+        *self.way.lock().unwrap() = None;
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.way.lock().unwrap().is_some()
+    }
+
+    /// Returns at once.
+    pub fn send(&self, message: &Message) {
+        if let Some(way) = self.way.lock().unwrap().as_ref() {
+            way.send(message);
+        }
+    }
 
     /// Blocks until the host has the text or the connection is over, and
     /// returns whether the host has it. The messages sent from now on do not
-    /// wait, so the host is told first that a text is on its way.
+    /// wait, so the host is told first that a text is on its way: the two go
+    /// together, as the host counts both.
     pub fn send_clipboard(&self, text: String) -> bool {
-        self.send(&Message::ClipboardComing);
-        write_message(&mut *self.bulk.lock().unwrap(), &Message::Clipboard { text }).is_ok()
+        let bulk = match self.way.lock().unwrap().as_ref() {
+            Some(way) => {
+                way.send(&Message::ClipboardComing);
+                way.bulk.clone()
+            }
+            None => return false,
+        };
+        let sent = write_message(&mut *bulk.lock().unwrap(), &Message::Clipboard { text }).is_ok();
+        sent && self.is_open()
     }
 
     pub fn request_clipboard(&self) {

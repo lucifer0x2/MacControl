@@ -152,3 +152,27 @@ fn hw_tokens_and_the_cost_of_recovery() {
     println!("ordinary frames: mean {} bytes", plain.iter().sum::<usize>() / plain.len().max(1));
     assert!(frames.iter().filter(|f| f.refreshed).count() >= 4, "recovery requests were not honoured");
 }
+
+#[test]
+#[ignore = "needs a hardware HEVC encoder"]
+fn hw_after_a_pause_the_stream_starts_anew_and_nothing_old_is_in_it() {
+    let mut run = Run::new(8_000_000);
+    for _ in 0..5 {
+        run.step();
+    }
+    run.encoder.pause();
+    let before = run.frames.lock().unwrap().len();
+    // A picture the capture still delivers, and a request that waits for one.
+    run.encoder.encode(&picture(SIZE.0, SIZE.1, 99), 99 * 33_333);
+    run.encoder.request_keyframe();
+    run.encoder.resume();
+    std::thread::sleep(super::STILL_AFTER * 2);
+    run.encoder.encode_again_if_requested(100 * 33_333);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(run.frames.lock().unwrap().len(), before, "there is no picture to repeat");
+    let first = (0..10).find_map(|_| run.step()).expect("a frame");
+    let frames = run.frames.lock().unwrap();
+    assert_eq!(first, before);
+    assert!(frames[first].keyframe && frames[first].parameter_sets.len() >= 3);
+    assert!(Run::time_of(&frames[first]) < 99);
+}
