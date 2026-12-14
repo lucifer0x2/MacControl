@@ -67,7 +67,9 @@ impl HostSwitch {
 
     pub fn show(&self, access: &Access) {
         self.switch.setEnabled(*access != Access::NoHost);
-        let on = matches!(access, Access::On(_) | Access::Silent);
+        // On for a leftover host, so that it can be turned off. Off when nobody
+        // knows: turning on is what replaces a host that does not work.
+        let on = matches!(access, Access::On(_) | Access::Silent | Access::Leftover);
         self.switch.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         let (text, warning) = describe(access);
         self.say(&text, warning);
@@ -90,6 +92,13 @@ fn describe(access: &Access) -> (String, bool) {
     let Report { screen_recording, accessibility, viewer, outdated } = match access {
         Access::NoHost => return ("MacRemoteHost.app is not in the Applications folder of your home.".into(), false),
         Access::Off => return ("Off. Nobody can connect to this Mac.".into(), false),
+        Access::Leftover => {
+            let text = "Switched off, but a host still runs and others can connect. Turn this off to stop it.";
+            return (text.into(), true);
+        }
+        Access::Unknown(reason) => {
+            return (format!("Cannot tell whether others can connect to this Mac: {reason}"), true);
+        }
         Access::Silent => return ("On, but the host has not reported yet.".into(), false),
         Access::On(report) => report,
     };
@@ -133,5 +142,14 @@ mod tests {
         assert!(text.contains("not allowed Accessibility yet") && warning);
         assert!(on(Report::default()).0.contains("Screen Recording and Accessibility"));
         assert!(!describe(&Access::Off).1);
+    }
+
+    #[test]
+    fn only_a_host_known_to_be_off_is_called_safe() {
+        assert!(describe(&Access::Off).0.contains("Nobody can connect"));
+        for access in [Access::Leftover, Access::Unknown("Permission denied".into())] {
+            let (text, warning) = describe(&access);
+            assert!(!text.contains("Nobody") && warning, "{text}");
+        }
     }
 }

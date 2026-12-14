@@ -5,7 +5,9 @@
 //! This module runs its command line (`status`, `on`, `off`). The released
 //! viewer carries a copy of the host and installs it when it is first needed.
 
-use std::fs;
+mod install;
+
+use install::{differs, install};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -17,6 +19,10 @@ pub enum Access {
     /// There is no host on this Mac, and none to install.
     NoHost,
     Off,
+    /// Switched off, but a host still runs and lets viewers in.
+    Leftover,
+    /// The host's command line did not say, for this reason.
+    Unknown(String),
     /// On, but the host has not said anything about itself.
     Silent,
     On(Report),
@@ -38,10 +44,9 @@ pub fn access() -> Access {
     if !installed.join(PROGRAM).exists() {
         return if carried.is_some() { Access::Off } else { Access::NoHost };
     }
-    match run(&installed, "status").map(|text| parse(&text)) {
-        Ok(Access::On(report)) => Access::On(Report { outdated: differs(carried.as_deref(), &installed), ..report }),
-        Ok(access) => access,
-        Err(_) => Access::Off,
+    match ask(&installed) {
+        Access::On(report) => Access::On(Report { outdated: differs(carried.as_deref(), &installed), ..report }),
+        access => access,
     }
 }
 
@@ -49,9 +54,9 @@ pub fn access() -> Access {
 pub fn allow(on: bool) -> Result<(), String> {
     let installed = installed();
     if on {
-        let carried = carried();
-        if differs(carried.as_deref(), &installed) {
-            install(&carried.expect("it differs, so it is there"), &installed)?;
+        let broken = matches!(ask(&installed), Access::Unknown(_));
+        if let Some(carried) = carried().filter(|carried| broken || differs(Some(carried), &installed)) {
+            install(&carried, &installed)?;
         }
     }
     run(&installed, if on { "on" } else { "off" }).map(drop)
@@ -70,26 +75,8 @@ fn carried() -> Option<PathBuf> {
     app.join(PROGRAM).exists().then_some(app)
 }
 
-/// Whether there is a carried host and it is not the installed one.
-fn differs(carried: Option<&Path>, installed: &Path) -> bool {
-    let program = |app: &Path| fs::read(app.join(PROGRAM)).ok();
-    carried.is_some_and(|carried| program(carried) != program(installed))
-}
-
-/// The old app makes way only once the new one is complete.
-fn install(carried: &Path, installed: &Path) -> Result<(), String> {
-    let failed = |error: std::io::Error| format!("cannot install {}: {error}", installed.display());
-    let fresh = installed.with_extension("new");
-    let _ = fs::remove_dir_all(&fresh);
-    // ditto keeps the signature and the permission bits.
-    let copied = Command::new("/usr/bin/ditto").arg(carried).arg(&fresh).output().map_err(failed)?;
-    if !copied.status.success() {
-        return Err(format!("cannot install the host: {}", last_line(&copied.stderr)));
-    }
-    if installed.exists() {
-        fs::remove_dir_all(installed).map_err(failed)?;
-    }
-    fs::rename(&fresh, installed).map_err(failed)
+fn ask(app: &Path) -> Access {
+    run(app, "status").map_or_else(Access::Unknown, |status| parse(&status))
 }
 
 fn run(app: &Path, command: &str) -> Result<String, String> {
@@ -107,15 +94,14 @@ fn first_line(stderr: &[u8]) -> String {
     text.lines().next().unwrap_or("the host gave no reason").trim_start_matches("macremote-host: ").to_string()
 }
 
-fn last_line(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr).lines().last().unwrap_or("no reason given").to_string()
-}
-
 /// Reads `macremote-host status`.
 fn parse(status: &str) -> Access {
     let field = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(": "));
-    if !field("Remote control").is_some_and(|state| state.starts_with("on")) {
-        return Access::Off;
+    match field("Remote control") {
+        Some("off") => return Access::Off,
+        Some(state) if state.starts_with("off") => return Access::Leftover,
+        Some(state) if state.starts_with("on") => {}
+        _ => return Access::Unknown("the host's answer is not understood".into()),
     }
     let Some(screen_recording) = field("Screen Recording") else { return Access::Silent };
     Access::On(Report {
@@ -129,12 +115,16 @@ fn parse(status: &str) -> Access {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn the_hosts_status_is_understood() {
         assert_eq!(parse("Remote control: off\n"), Access::Off);
-        assert_eq!(parse("Remote control: off, but a host still runs as pid 7\n"), Access::Off);
-        assert_eq!(parse(""), Access::Off);
+        let leftover = "Remote control: off, but a host still runs as pid 7; `macremote-host off` stops it\n\
+                        Screen Recording: granted\nAccessibility: granted\nViewer: none connected\n";
+        assert_eq!(parse(leftover), Access::Leftover);
+        assert!(matches!(parse(""), Access::Unknown(_)));
         assert_eq!(parse("Remote control: on (pid 7)\n"), Access::Silent);
         let idle = "Remote control: on (pid 7)\nScreen Recording: granted\nAccessibility: MISSING\n\
                     Allow MacRemote Host under System Settings.\nViewer: none connected\n";
@@ -147,26 +137,16 @@ mod tests {
     }
 
     #[test]
-    fn a_carried_host_replaces_an_older_one_and_then_no_longer_differs() {
-        let dir = std::env::temp_dir().join(format!("mr-this-mac-{}", std::process::id()));
-        let host = |name: &str, content: &str| {
-            let app = dir.join(name).join(APP);
-            fs::create_dir_all(app.join(PROGRAM).parent().unwrap()).unwrap();
-            fs::write(app.join(PROGRAM), content).unwrap();
-            app
-        };
-        let (carried, installed) = (host("carried", "new"), host("installed", "old"));
-        assert!(!differs(None, &installed), "nothing to install");
-        assert!(differs(Some(&carried), &installed));
-        install(&carried, &installed).unwrap();
-        assert!(!differs(Some(&carried), &installed));
-        // And where there was none.
-        fs::remove_dir_all(&installed).unwrap();
-        assert!(differs(Some(&carried), &installed));
-        install(&carried, &installed).unwrap();
-        assert_eq!(fs::read(installed.join(PROGRAM)).unwrap(), b"new");
-        assert!(!installed.with_extension("new").exists());
-        fs::remove_dir_all(&dir).unwrap();
+    fn a_host_that_cannot_be_asked_is_not_taken_to_be_off() {
+        let app = std::env::temp_dir().join(format!("mr-this-mac-{}", std::process::id())).join(APP);
+        let program = app.join(PROGRAM);
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "#!/bin/sh\necho 'Remote control: off'\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(ask(&app), Access::Unknown(reason) if reason.contains("denied")));
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(ask(&app), Access::Off);
+        fs::remove_dir_all(app.parent().unwrap()).unwrap();
     }
 
     #[test]

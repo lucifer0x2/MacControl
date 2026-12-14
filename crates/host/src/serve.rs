@@ -4,7 +4,7 @@
 use crate::args::Args;
 use crate::shutdown::{self, Current};
 use crate::status_file::{self, HostStatus};
-use crate::{capture, display, input, lock, log, session};
+use crate::{agent, capture, display, input, lock, log, other_host, session};
 use macremote_transport::local;
 
 /// `options` is the command line the host was started with, for the status file.
@@ -27,6 +27,14 @@ pub fn run(args: Args, options: &[String]) -> ! {
         std::process::exit(if screen && events { 0 } else { 1 });
     }
 
+    // The agent's host is the one `on` and the log are about, so it takes the
+    // place of any other. Any other finds the socket taken and ends.
+    if let Some(pid) = local::holder(&args.socket).filter(|_| agent::is_this_process()) {
+        log::info(&format!("taking the place of the host that was started by hand as pid {pid}"));
+        if let Err(problem) = other_host::stop(&args.socket) {
+            log::warn(&problem);
+        }
+    }
     let listener = local::Listener::bind(&args.socket).unwrap_or_else(|e| {
         log::warn(&format!("cannot listen on {}: {e}", args.socket.display()));
         std::process::exit(1);
