@@ -3,6 +3,7 @@ name = "macremote-transport"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Direct UDP path between two NATed Macs: STUN, birthday punch, signalling and QUIC on the punched socket"
 
 [dependencies]

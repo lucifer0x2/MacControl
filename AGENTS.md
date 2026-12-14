@@ -53,6 +53,8 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 ## Repository hygiene
 
 - English for committed content.
+- The project is licensed `MIT OR Apache-2.0`. New dependencies must be permissive (MIT, Apache-2.0,
+  BSD, ISC, Zlib or the like); no GPL, LGPL or code copied from elsewhere without its notice.
 - No secrets, credentials, personal data, real IP addresses, machine names, user names or home
   paths in tracked files. Use `user@host`, `~` and the documentation ranges (192.0.2.0/24,
   198.51.100.0/24, 203.0.113.0/24). Machine notes go in untracked `CLAUDE.local.md`.
@@ -104,6 +106,7 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 
 | Path | Read when |
 | --- | --- |
+| `README.md` | For what the project is and is not; keep its table true when a feature changes. |
 | `PLAN.md` | Before any implementation. |
 | `docs/screenshare-plan.md` | For the design, measurements and what was not verified, by section. |
 | `docs/releasing.md` | Before changing the workflow, the packaging or the version. |

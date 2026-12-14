@@ -31,3 +31,10 @@
   pair as described there; the workflow's steps run locally, signing with a throwaway certificate.
 - Open: the repository is not on GitHub, so the workflow itself has never run; the signing secrets;
   install the new version on both Macs together (protocol 3).
+
+### README and licenses for open source — 2026-12-14
+
+- Added `README.md`, `LICENSE-MIT`, `LICENSE-APACHE` (the text from apache.org, unchanged) and the
+  `license` field in every crate. All 95 libraries that ship have permissive licenses.
+- Open: the released app does not yet carry the notices of those libraries, which their licenses ask
+  for in binary copies.

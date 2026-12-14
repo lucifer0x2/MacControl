@@ -3,6 +3,7 @@ name = "macremote-host"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "MacRemote host: captures the screen, encodes HEVC and injects input"
 
 [dependencies]

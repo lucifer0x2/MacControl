@@ -3,6 +3,7 @@ name = "macremote-clipboard"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "The Mac's clipboard for the MacRemote host and viewer: read, replace, watch"
 
 [dependencies]
