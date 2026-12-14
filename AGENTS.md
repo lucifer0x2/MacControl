@@ -3,10 +3,10 @@
 Loaded into every session (Codex, Claude Code): rules, current status and references only.
 Active log: `docs/agents/LOG.md`. Rejected approaches: `docs/REJECTED-APPROACHES.md`.
 
-MacControl is a Mac-to-Mac remote desktop in Rust over a direct UDP path. The crates, binaries,
-bundle identifier (`dev.macremote.host`) and `MACREMOTE_*` variables still carry the earlier name
-MacRemote. Do not rename them in passing: macOS ties the Screen Recording and Accessibility grants
-to the bundle identifier and the signing certificate.
+MacControl is a Mac-to-Mac remote desktop in Rust over a direct UDP path. The app the user opens is
+`MacControl.app`. `MacRemoteHost.app`, the crates, binaries, bundle identifiers (`dev.macremote.*`) and
+`MACREMOTE_*` variables still carry the earlier name MacRemote. Do not rename them in passing: macOS ties
+the Screen Recording and Accessibility grants to the bundle identifier and the signing certificate.
 
 ## Working rules
 
@@ -96,14 +96,12 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 - The Rust transport (M2a) is in use. Video as datagrams (M2b) and a stream per frame (M2c) are
   built and off by default; M2c is recommended as the default, the decision is open.
 - The host is turned on and off with `macremote-host on|off|status` or the switch in the viewer's form.
-- Standby (M2d) met its criteria on the real pair on 2026-12-15, in a trial of the user's, and is on the branch
-  `feat/standby`, not merged yet. Its host is installed on the other Mac. What was not tried is under "Not checked" in
-  the plan.
+- Standby (M2d) met its criteria on the real pair on 2026-12-15, in a trial of the user's, and is on `main`. What was not
+  tried is under "Not checked" in the plan.
 - Clipboard: send, get, automatic (off by default). Protocol 5: a viewer still talks to older hosts,
   without what they lack, but an older viewer refuses a new host, so update both Macs.
-- `.github/workflows/release.yml` ran on `main` twice: the first stopped at a timing test, since fixed, the
-  second got no macOS runner from GitHub. Nothing is released. Both signing secrets are set, but no run has used
-  them yet. `feat/standby` carries 0.2.0: merging it publishes v0.2.0.
+- v0.2.0 is released, still as MacRemote; the app is called MacControl since. Releases are built and signed on
+  the user's Mac and uploaded with `gh` for now: the workflow `.github/workflows/release.yml` gets no macOS runner from GitHub and has never finished.
 - Not started: login window (M3); lid closed, audio, several displays (M4).
 
 ## References

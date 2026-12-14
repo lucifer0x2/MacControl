@@ -1,4 +1,4 @@
-//! Wire messages and framing shared by the MacRemote host and viewer.
+//! Wire messages and framing shared by the MacControl host and viewer.
 //!
 //! The connection's stream carries length-prefixed binary messages:
 //! `u32` length (of type plus body), `u8` type, body. All integers are big-endian.

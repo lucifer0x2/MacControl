@@ -35,7 +35,7 @@ impl SessionMenu {
         self.button.setEnabled(host);
         for item in &self.pause {
             item.setEnabled(can_pause && standby == Standby::Off);
-            let why_not = ns_string!("Needs a connected host whose MacRemote can pause as well");
+            let why_not = ns_string!("Needs a connected host whose MacControl can pause as well");
             item.setToolTip((!can_pause).then_some(why_not));
         }
         self.resume.setEnabled(matches!(standby, Standby::Pausing | Standby::On { .. }));

@@ -160,7 +160,7 @@ impl Link {
         self.notice(match why {
             NoClipboard::Nothing => "No text on the host's clipboard",
             NoClipboard::TooLong => "The host's clipboard is too long to fetch",
-            NoClipboard::Denied => "macOS on the host does not let MacRemote read the clipboard",
+            NoClipboard::Denied => "macOS on the host does not let MacControl read the clipboard",
         });
     }
 
@@ -177,7 +177,7 @@ impl Link {
             Told::NotPut => self.notice("macOS did not take the host's clipboard"),
             Told::Nothing => self.notice("No text on this Mac's clipboard"),
             Told::TooLong => self.notice("This Mac's clipboard is too long to send"),
-            Told::Denied => self.notice("macOS does not let MacRemote read the clipboard"),
+            Told::Denied => self.notice("macOS does not let MacControl read the clipboard"),
         }
     }
 }

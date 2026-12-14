@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build what a release consists of, in build/release: MacRemote.app for Apple
+# Build what a release consists of, in build/release: MacControl.app for Apple
 # silicon as a zip, and its checksum. The version is the one in Cargo.toml.
 # The same on a developer's Mac as in .github/workflows/release.yml.
 #
@@ -14,7 +14,7 @@ fi
 "$ROOT/scripts/bundle-viewer.sh"
 
 out="$ROOT/build/release"
-name="MacRemote-$VERSION-arm64.zip"
+name="MacControl-$VERSION-arm64.zip"
 rm -rf "$out"
 mkdir -p "$out"
 # ditto keeps the signature; zip would not keep all of it.

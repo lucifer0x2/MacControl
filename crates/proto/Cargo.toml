@@ -4,6 +4,6 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Wire messages and framing shared by the MacRemote host and viewer"
+description = "Wire messages and framing shared by the MacControl host and viewer"
 
 [dependencies]

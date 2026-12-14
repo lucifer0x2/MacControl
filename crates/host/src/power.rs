@@ -8,7 +8,7 @@ use objc2_io_kit::{
     IOPMAssertionRelease, IOPMUserActiveType,
 };
 
-const NAME: &str = "MacRemote viewer connected";
+const NAME: &str = "MacControl viewer connected";
 
 /// Tells the system the user is active, which wakes a sleeping display.
 pub fn declare_user_activity() {

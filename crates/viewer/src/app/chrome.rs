@@ -13,6 +13,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
+/// What the user knows the app by. The programs, the bundle identifiers and the
+/// host's app still carry the earlier name, MacRemote: macOS ties the host's
+/// permissions to them, and viewers look for the host under it.
+pub(super) const NAME: &str = "MacControl";
+
 const BAR_SIZE: NSSize = NSSize { width: 676.0, height: 30.0 };
 const POPUP_WIDTH: f64 = 110.0;
 
@@ -34,7 +39,7 @@ pub(super) fn window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow>
         window.setReleasedWhenClosed(false);
         window
     };
-    window.setTitle(ns_string!("MacRemote"));
+    window.setTitle(&NSString::from_str(NAME));
     window.setBackgroundColor(Some(&NSColor::blackColor()));
     window.setContentMinSize(NSSize::new(480.0, 376.0));
     window
@@ -113,8 +118,8 @@ pub(super) fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> Retained<
     let disconnect = item(ns_string!("Disconnect"), sel!(disconnect:), ns_string!(""));
     // SAFETY: the delegate implements `disconnect:` and lives as long as the menu.
     unsafe { disconnect.setTarget(Some(delegate)) };
-    let quit = item(ns_string!("Quit MacRemote Viewer"), sel!(terminate:), ns_string!(""));
-    submenu(ns_string!("MacRemote Viewer"), &[disconnect, NSMenuItem::separatorItem(mtm), quit]);
+    let quit = item(&NSString::from_str(&format!("Quit {}", NAME)), sel!(terminate:), ns_string!(""));
+    submenu(&NSString::from_str(NAME), &[disconnect, NSMenuItem::separatorItem(mtm), quit]);
     submenu(
         ns_string!("Edit"),
         &[

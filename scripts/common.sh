@@ -1,4 +1,4 @@
-# Shared settings for the MacRemote scripts. Source this file; do not run it.
+# Shared settings for the MacControl scripts. Source this file; do not run it.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # ssh destination of the host Mac. There is no default: set it in your shell.
@@ -9,7 +9,7 @@ SIGN_IDENTITY="${MACREMOTE_SIGN_IDENTITY:-Local Code Signing}"
 # Where to look for the identity; empty for the usual keychains.
 SIGN_KEYCHAIN="${MACREMOTE_SIGN_KEYCHAIN:-}"
 APP="$ROOT/build/MacRemoteHost.app"
-VIEWER_APP="$ROOT/build/MacRemote.app"
+VIEWER_APP="$ROOT/build/MacControl.app"
 LICENSES="$ROOT/build/Licenses"
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
 # Built with a newer SDK than the host's macOS, so pin the deployment target.
