@@ -177,3 +177,10 @@
 - The user then paused for 1532 s with the host locked and both displays asleep, which was the last criterion in `PLAN.md`,
   found it working and asked for the commit and the push.
 - Not tried: dragging with the new host, and keys held at a pause on the real pair.
+
+### Version 0.2.0 — 2026-12-15
+
+- `feat/standby` raises the version to 0.2.0, as an older viewer refuses a host with protocol 5. The user set both signing
+  secrets. Merging the branch starts the release run and publishes v0.2.0.
+- Open: no run has got past "Test" on GitHub, so importing the certificate, the build and publishing are untried there.
+  *Run workflow* on the branch tries all but the publishing. If GitHub has no macOS runner again, start the run anew.

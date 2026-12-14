@@ -102,7 +102,8 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 - Clipboard: send, get, automatic (off by default). Protocol 5: a viewer still talks to older hosts,
   without what they lack, but an older viewer refuses a new host, so update both Macs.
 - `.github/workflows/release.yml` ran on `main` twice: the first stopped at a timing test, since fixed, the
-  second got no macOS runner from GitHub. Nothing is released and the signing secrets are not set.
+  second got no macOS runner from GitHub. Nothing is released. Both signing secrets are set, but no run has used
+  them yet. `feat/standby` carries 0.2.0: merging it publishes v0.2.0.
 - Not started: login window (M3); lid closed, audio, several displays (M4).
 
 ## References
