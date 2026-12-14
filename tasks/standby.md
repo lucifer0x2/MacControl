@@ -1,6 +1,7 @@
 # M2d — Standby and Resume
 
-Planned. Keep the authenticated direct connection while the user takes a break.
+Done: built on 2026-12-14, tried on the real pair by 2026-12-15. Design and results:
+"Standby and Resume" in `docs/screenshare-plan.md`. Keep the authenticated direct connection while the user takes a break.
 The user can lock the host, turn off both displays and resume without a new birthday punch.
 
 ## Scope

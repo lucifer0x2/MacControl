@@ -118,3 +118,62 @@
 - Open: the run on GitHub. The viewer's tests and all steps after "Test" have never run there. A push to `main`
   starts the workflow only when `Cargo.toml` changes, so the version goes to 0.1.1 with this. Merging publishes
   v0.1.1, signed ad hoc unless the two signing secrets are set before.
+
+### Standby and Resume (M2d) — 2026-12-14
+
+- Built on `feat/standby` from `tasks/standby.md`: Pause, Pause and Lock Host, Resume and Disconnect in the title
+  bar, protocol 5. Design, measurements and what was not checked: "Standby and Resume" in
+  `docs/screenshare-plan.md`. Nothing is committed or deployed.
+- Also fixed: a host that was given up after a failed attempt was tried again every three seconds
+  (`Target::holds`). Keys still held are now let go at the end of a session too.
+- Checks: 255 unit tests and the 6 hardware tests of host and viewer pass, the new ones also 10 times each with every
+  core busy; clippy and format clean. Host and viewer ran against each other over loopback with drawn pictures,
+  also for 310 s of standby, and with the host stopped and killed in the pause.
+- Open: steps 3 and 4 on the real pair, after installing on both Macs. Locking the screen was never tried: tell the
+  user before. Pausing by itself and a time limit are in the open decisions of `PLAN.md`.
+- The release run for 0.1.1 on `main` failed without starting: GitHub had no macOS runner for it.
+
+### Standby on the real pair: blocked by the signing certificate — 2026-12-14
+
+- The user approved installing and the trial. Nothing was installed: the hosts on both Macs are signed with
+  `Local Code Signing`, and neither Mac has that identity in its keychains. With any other certificate macOS drops Screen
+  Recording and Accessibility, and the other Mac could not be controlled until somebody allows them there.
+- Done: the new viewer, unsigned from `target/release`, connected to the installed version 4 host over the direct path.
+  Figures in `docs/screenshare-plan.md`, "Standby and Resume".
+- Next: the user imports the certificate with its key, or decides to change it and allows both permissions again at both
+  Macs. Then `scripts/bundle-viewer.sh`, `scripts/deploy-host.sh` and steps 3 and 4.
+
+### Fixes after the review of standby — 2026-12-14
+
+- All eight findings held and are fixed; what follows from them is in "Standby and Resume", "Design", in
+  `docs/screenshare-plan.md`. The protocol is unchanged. Also closed: the outbox and the pause now end together on
+  disconnect, and a capture that starts too late is stopped.
+- Checks: 264 unit tests and the 6 hardware tests of host and viewer pass, the new ones also 10 times with every core
+  busy; clippy and format clean. Undoing each fix but the one for the cursor in a copy makes a test fail.
+- Host and viewer then ran against each other over loopback, the real window included: everything in the second table of
+  "What was checked" there, the cursor too, which no unit test covers. No further fault was found.
+- Open: steps 3 and 4 on the real pair. Nothing is committed or deployed.
+
+### The signing certificate is there — 2026-12-14
+
+- The user had imported `Local Code Signing` with its key; it is in the System keychain. `security find-identity -v` hides
+  it, as macOS does not trust a self-signed certificate by itself: look without `-v`. `codesign` takes it all the same.
+- Checks: both apps bundled and signed into `build/`; the new host meets the designated requirement of the host
+  installed on this Mac, which is what macOS ties both permissions to. Nothing is installed.
+- Next: with the user's go-ahead `scripts/deploy-host.sh`, then steps 3 and 4 of `tasks/standby.md`.
+
+### Standby on the real pair — 2026-12-14
+
+- With the user's go-ahead `scripts/deploy-host.sh` put the new host on the other Mac. Both permissions were kept. The host
+  before it is in ignored `build/previous-host/`.
+- Step 3 of `tasks/standby.md` ran with the host locked already, three pauses up to 966 s: the host's display was off for
+  15 min 42 s, Resume brought a picture in half a second on the same connection. Figures in `docs/screenshare-plan.md`,
+  "What was checked". This Mac's display stayed on, as the user was working at it.
+- Found: a viewer that connects while another one is served, paused or not, waits 15 s and gets "no answer from the other
+  side". The user ran into it. Offered: the host says at once that it is busy.
+- Step 4 followed in the user's own viewer: they unlocked the host, used Pause and Lock Host, which locked it for real, and
+  unlocked it again after Resume. Keys around a pause and Disconnect from standby were then tried through the same window,
+  in the background, and read back from the other Mac's event counters. All held; no fault was found.
+- The user then paused for 1532 s with the host locked and both displays asleep, which was the last criterion in `PLAN.md`,
+  found it working and asked for the commit and the push.
+- Not tried: dragging with the new host, and keys held at a pause on the real pair.

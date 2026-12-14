@@ -96,12 +96,13 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 - The Rust transport (M2a) is in use. Video as datagrams (M2b) and a stream per frame (M2c) are
   built and off by default; M2c is recommended as the default, the decision is open.
 - The host is turned on and off with `macremote-host on|off|status` or the switch in the viewer's form.
-- Clipboard: send, get, automatic (off by default). Protocol 4: a viewer still talks to older hosts,
-  without the clipboard, but an older viewer refuses a new host, so update both Macs.
-- `.github/workflows/release.yml` ran on GitHub once and stopped at a timing test; fixed here, not run there
-  again. Nothing is released and the signing secrets are not set.
-- Fixed on 2026-12-14: a Tailscale sign-in check opens the browser and is waited for; the host
-  survives its main display being replaced ("Tailscale sign-in and sleeping displays" in the plan).
+- Standby (M2d) met its criteria on the real pair on 2026-12-15, in a trial of the user's, and is on the branch
+  `feat/standby`, not merged yet. Its host is installed on the other Mac. What was not tried is under "Not checked" in
+  the plan.
+- Clipboard: send, get, automatic (off by default). Protocol 5: a viewer still talks to older hosts,
+  without what they lack, but an older viewer refuses a new host, so update both Macs.
+- `.github/workflows/release.yml` ran on `main` twice: the first stopped at a timing test, since fixed, the
+  second got no macOS runner from GitHub. Nothing is released and the signing secrets are not set.
 - Not started: login window (M3); lid closed, audio, several displays (M4).
 
 ## References

@@ -58,6 +58,12 @@ It does not do the following:
 The title bar has the maximum resolution and the clipboard: send, get, or keep both the same
 automatically, which is off until you choose it.
 
+To leave for a while without giving up the connection, choose **Pause and Lock Host** or **Pause** from the
+pause button in the title bar. The video stops, nothing you type or copy goes over, and both displays may
+go to sleep while the two Macs stay awake. **Resume** goes on at once over the same connection; a locked
+host stays locked until you type its password. Closing the lid, a Mac that sleeps, or another network ends
+the connection, and you connect again. Both Macs need a version that can pause.
+
 On the command line the controlled Mac is managed with `macremote-host on`, `off` and `status`, inside
 `~/Applications/MacRemoteHost.app/Contents/MacOS`.
 
@@ -142,7 +148,8 @@ ssh, and the viewer accepts no other certificate. The host opens no network port
 >   Take a Mac to a public network only with Tailscale SSH in place of Remote Login, or with password
 >   login switched off in `sshd`.
 > - **The controlled Mac is in plain view.** Its display lights up and shows what you do, its keyboard
->   works, and **it stays unlocked when you disconnect**. Lock it from its Apple menu first.
+>   works, and **it stays unlocked when you disconnect**. Lock it first, from its Apple menu or with
+>   Pause and Lock Host, and see that the window says it is locked.
 > - **The first ssh connection.** Make it at home and check the host key. MacRemote refuses a Mac that
 >   ssh does not know yet, unless your ssh configuration says otherwise.
 > - **What the network still sees:** the public addresses of both Macs, and when and how much they send.

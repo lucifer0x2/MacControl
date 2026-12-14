@@ -32,7 +32,7 @@ written in Rust with our own screen sharing (not VNC).
 | M2a | Transport in Rust: STUN, birthday punch, signalling over ssh, QUIC, pacing | in use |
 | M2b | Video as datagrams with selective resend (`--datagram-video`) | built, off by default |
 | M2c | A QUIC stream per frame (`--frame-streams`) | built, off by default |
-| M2d | [Standby and Resume](tasks/standby.md) keep the direct connection while screens are locked and displays are off | planned |
+| M2d | [Standby and Resume](tasks/standby.md) keep the direct connection while screens are locked and displays are off | done 2026-12-15 |
 | M3 | Login window, nobody logged in | later |
 | M4 | Lid closed without a display, audio, several displays | later |
 | M5 | [Windows and Linux support](tasks/cross-platform.md), starting with a Windows viewer for a Mac host | planned |
@@ -42,7 +42,7 @@ written in Rust with our own screen sharing (not VNC).
 - M1 (met): with the host Mac logged in and locked, the user opens the viewer, sees the lock screen,
   types the password and continues working; the top-bar control limits the resolution; under load the
   stream steps down and back up instead of stalling.
-- M2d: after both displays have slept for five minutes with the host locked, Resume shows
+- M2d (met): after both displays have slept for five minutes with the host locked, Resume shows
   the lock screen over the same QUIC connection without repeating signalling, STUN or birthday punch.
 - Every change: the unit tests, clippy and the format check in `AGENTS.md` pass.
 - M3 and M4 have no acceptance criteria yet; agree on them with the user before starting.
@@ -56,6 +56,8 @@ written in Rust with our own screen sharing (not VNC).
    (a small datagram every 10–20 ms is the recommended next step).
 3. Rename crates, binaries, bundle identifier and variables from MacRemote to MacControl? A new
    bundle identifier means granting Screen Recording and Accessibility again.
+4. Pause by itself when the viewer's Mac is locked or its window minimized, and end a standby after some
+   time? Neither is built.
 
 ## Known gaps
 
