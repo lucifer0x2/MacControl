@@ -30,7 +30,7 @@ to the bundle identifier and the signing certificate.
 | Purpose | Command |
 | --- | --- |
 | Unit tests | `cargo test --workspace` |
-| Hardware encoder tests | `cargo test -p macremote-host -- --ignored hw_` |
+| Tests that need a real Mac (encoder, timing) | `cargo test --workspace -- --ignored hw_` |
 | Lint and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check` |
 | Python tunnel tests | `cd tools && /usr/bin/python3 -m unittest tests.test_tunnel` |
 | Run the viewer | `scripts/run-viewer.sh` |
@@ -98,7 +98,8 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 - The host is turned on and off with `macremote-host on|off|status` or the switch in the viewer's form.
 - Clipboard: send, get, automatic (off by default). Protocol 4: a viewer still talks to older hosts,
   without the clipboard, but an older viewer refuses a new host, so update both Macs.
-- `.github/workflows/release.yml` is written and its steps were run locally; never run on GitHub yet.
+- `.github/workflows/release.yml` ran on GitHub once and stopped at a timing test; fixed here, not run there
+  again. Nothing is released and the signing secrets are not set.
 - Fixed on 2026-12-14: a Tailscale sign-in check opens the browser and is waited for; the host
   survives its main display being replaced ("Tailscale sign-in and sleeping displays" in the plan).
 - Not started: login window (M3); lid closed, audio, several displays (M4).

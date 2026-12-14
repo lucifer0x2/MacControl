@@ -104,3 +104,17 @@
 - The branch and `main` were pushed to a public repository. `main` does not have the release workflow yet, so
   nothing has been released. The name and the pictures on the lock screen in `docs/images` are covered.
 - Open: merging the branch into `main` starts the first release run; the signing secrets have to be there first.
+
+### The first release run on GitHub — 2026-12-14
+
+- Merging into `main` started it. It stopped at "Test": `a_precise_thread_wakes_close_to_its_deadline` judged the
+  worst of 40 wake-ups, and the virtual machine woke one 820 us late. It is now `hw_`, ignored by default, and judges
+  the median; the old limit of 250 us could also pass without the real-time policy.
+- Two more tests could fail by chance. `a_held_wait_outlasts_its_time_limit_but_not_the_hold` had 80 ms to spare.
+  `what_is_written_to_the_stream_meanwhile_does_not_wait_for_it` dropped its reader before the end of the last part,
+  which the writer can take for a refusal. The app keeps its reader for the whole session; only tests changed.
+- Checks: each fixed test fails when what it covers is taken out, or the old one fails every time when its race is
+  forced, in a copy. The workflow's steps from "Test" to the zip pass in a copy, signed ad hoc.
+- Open: the run on GitHub. The viewer's tests and all steps after "Test" have never run there. A push to `main`
+  starts the workflow only when `Cargo.toml` changes, so the version goes to 0.1.1 with this. Merging publishes
+  v0.1.1, signed ad hoc unless the two signing secrets are set before.

@@ -45,7 +45,12 @@ fn what_is_written_to_the_stream_meanwhile_does_not_wait_for_it() {
     let mut first = [0; 1];
     host.bulk_reader.read_exact(&mut first).unwrap();
     let mut rest = host.bulk_reader;
-    let taking = std::thread::spawn(move || std::io::copy(&mut rest.by_ref().take(3_999_999), &mut std::io::sink()));
+    // Given back, as a reader dropped here refuses the last part when its end
+    // has not been read, and the writer may hear of that first.
+    let taking = std::thread::spawn(move || {
+        let taken = std::io::copy(&mut rest.by_ref().take(3_999_999), &mut std::io::sink());
+        (taken, rest)
+    });
     let mut inputs = 0;
     while !sending.is_finished() {
         viewer.writer.write_all(b"input").unwrap();
@@ -56,6 +61,7 @@ fn what_is_written_to_the_stream_meanwhile_does_not_wait_for_it() {
     // About 280. Were the send window full of the rest, each input would wait
     // for some of it to be acknowledged, and there would be about 50.
     assert!(inputs > 120, "only {inputs} inputs got through meanwhile");
-    assert_eq!(taking.join().unwrap().unwrap(), 3_999_999);
     sending.join().unwrap().unwrap();
+    let (taken, _rest) = taking.join().unwrap();
+    assert_eq!(taken.unwrap(), 3_999_999);
 }
