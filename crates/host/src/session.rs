@@ -3,18 +3,20 @@
 
 mod io;
 mod outgoing;
+mod picture;
 mod report;
 mod usage;
 mod video;
 
 use crate::adapt::{Controller, Signals, Target};
-use crate::capture::{self, Capture, CaptureConfig};
+use crate::capture::{self, CaptureConfig};
 use crate::encoder::Encoder;
-use crate::{lock, log};
+use crate::{display, lock, log};
 use io::{Inbox, Threads};
 use macremote_proto::{Message, PROTOCOL_VERSION};
 use macremote_transport::Connection;
 use outgoing::{Outgoing, Queue};
+use picture::Picture;
 use report::Reporter;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::Arc;
@@ -27,7 +29,6 @@ const TICK: Duration = Duration::from_millis(50);
 const ADAPT_EVERY_MS: u64 = 250;
 const STATE_EVERY_MS: u64 = 1_000;
 const LOG_EVERY_MS: u64 = 5_000;
-const CAPTURE_RETRY_MS: u64 = 2_000;
 /// With this much video unsent, new pictures are not encoded at all: the
 /// frame rate falls instead of the delay growing.
 const SKIP_BACKLOG_MS: u32 = 300;
@@ -51,7 +52,9 @@ pub struct Options {
 }
 
 pub fn run(connection: Connection, options: Options) -> Result<(), String> {
-    let native = capture::native_size().ok_or("cannot read the main display's size")?;
+    lock::declare_user_activity();
+    let _awake = lock::DisplayAwake::hold();
+    let mut native = display::size_when_there().ok_or("cannot read the main display's size")?;
     let started = Instant::now();
     let queue = Arc::new(Queue::default());
     let inbox = Arc::new(Inbox::default());
@@ -61,11 +64,11 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
     };
     let mut target = controller.target();
 
-    lock::declare_user_activity();
-    let _awake = lock::DisplayAwake::hold();
     let mut locked = lock::is_locked();
-    let hello = Message::Hello { version: PROTOCOL_VERSION, width: native.0, height: native.1, locked };
-    queue.push(Outgoing::Message(hello.encode()));
+    let hello = |(width, height), locked| {
+        Outgoing::Message(Message::Hello { version: PROTOCOL_VERSION, width, height, locked }.encode())
+    };
+    queue.push(hello(native, locked));
 
     let fps = Arc::new(AtomicU32::new(target.fps));
     let video = Video::new(queue.clone(), options.video, connection.frames.clone(), fps.clone(), started);
@@ -82,7 +85,7 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
         })
     };
     let config = |t: &Target| CaptureConfig { width: t.width, height: t.height, fps: t.fps, bgra: options.chroma_444 };
-    let mut capture = Some(Capture::start(config(&target), picture_sink())?);
+    let mut picture = Picture::start(config(&target), picture_sink)?;
     let threads = Threads::spawn(connection, queue.clone(), inbox.clone(), video.clone(), encoder.clone(), started)
         .map_err(|e| e.to_string())?;
     log::info(&format!(
@@ -94,7 +97,7 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
 
     let mut reporter = Reporter::new(encoder.counters(), skipped.clone(), video.clone());
     let (counters, mut usage) = (encoder.counters(), Usage::default());
-    let (mut last_adapt, mut last_state, mut last_log, mut last_capture_try) = (0u64, 0u64, 0u64, 0u64);
+    let (mut last_adapt, mut last_state, mut last_log) = (0u64, 0u64, 0u64);
     let mut last_delay = None;
     while !inbox.closed.load(SeqCst) {
         std::thread::sleep(TICK);
@@ -127,6 +130,16 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
                 wanted = Some(controller.update(now, signals));
             }
         }
+        let restart = picture.broken(now);
+        if restart {
+            // Another display may be the main one now, of another size.
+            if let Some(size) = display::size().filter(|size| *size != native) {
+                log::info(&format!("display {}x{} -> {}x{}", native.0, native.1, size.0, size.1));
+                native = size;
+                wanted = Some(controller.set_native(native));
+                queue.push(hello(native, locked));
+            }
+        }
         if let Some(new) = wanted.filter(|new| *new != target) {
             if new.bitrate_bps != target.bitrate_bps {
                 encoder.set_bitrate(new.bitrate_bps);
@@ -138,19 +151,12 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
                 ));
                 fps.store(new.fps, Relaxed);
                 encoder.set_fps(new.fps);
-                if let Some(capture) = &capture {
-                    capture.reconfigure(config(&new));
-                }
+                picture.reconfigure(config(&new));
             }
             target = new;
         }
-        if capture.as_ref().is_none_or(Capture::stopped) && now - last_capture_try >= CAPTURE_RETRY_MS {
-            last_capture_try = now;
-            capture = None;
-            match Capture::start(config(&target), picture_sink()) {
-                Ok(restarted) => capture = Some(restarted),
-                Err(error) => log::warn(&format!("capture restart failed: {error}")),
-            }
+        if restart {
+            picture.restart(now, config(&target));
         }
         let now_locked = lock::is_locked();
         if now_locked != locked || now - last_state >= STATE_EVERY_MS {
@@ -168,7 +174,7 @@ pub fn run(connection: Connection, options: Options) -> Result<(), String> {
             last_delay = None;
         }
     }
-    drop(capture);
+    drop(picture);
     drop(encoder);
     queue.close();
     threads.finish();

@@ -98,6 +98,8 @@ impl net::Ui for Headless {
     fn failed(&self, error: String) {
         eprintln!("gave up: {error}");
     }
+    /// ssh has already printed the address.
+    fn sign_in(&self, _url: &str) {}
 }
 
 fn usage_error(message: &str) -> ! {

@@ -135,6 +135,10 @@ impl net::Ui for UiProxy {
     fn failed(&self, error: String) {
         self.on_main(move |ui| ui.show_form(Some(&error)));
     }
+    fn sign_in(&self, url: &str) {
+        let url = url.to_string();
+        self.on_main(move |ui| ui.open_in_browser(&url));
+    }
 }
 
 pub fn run(start: Start) {

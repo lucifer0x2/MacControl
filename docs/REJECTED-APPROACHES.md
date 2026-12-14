@@ -11,3 +11,4 @@ Reviving one of these needs the user's approval. Evidence is in `docs/screenshar
 | Cubic or BBR as the default controller | BBR lost 5.1% and Cubic had the worse p99 on this path, one run each. Still selectable with `--cc` for measurements. | The two things that had to be checked about quinn |
 | p95 frame delay as the congestion signal | Single late frames are normal; the stream walked down to 720p on a good path. The median is used. | First runs on the real host |
 | Normal (not low-latency) HEVC rate control | Ignores the average bitrate on hard content and offers no long-term references. | Spike outcomes |
+| Reading the display's size inside the running host, also with a reconfiguration callback and a run loop | `CGDisplayCopyDisplayMode` returns nothing for a display that appeared after the process started. | Tailscale sign-in and sleeping displays |

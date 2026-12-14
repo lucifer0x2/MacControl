@@ -3,6 +3,7 @@
 
 use macremote_transport::{ssh, Connection, Options};
 use std::io;
+use std::sync::Arc;
 
 /// Run on the host Mac by its login shell, which expands `$HOME`.
 pub const DEFAULT_REMOTE_COMMAND: &str =
@@ -20,8 +21,9 @@ pub struct Route {
 impl Route {
     /// Signals over ssh, opens the direct path and connects. The ssh session
     /// ends when this returns: nothing but signalling ever passes through it.
-    pub fn connect(&self, log: &dyn Fn(&str)) -> io::Result<Connection> {
-        let (channel, mut session) = ssh::open(&self.peer, &self.remote_command)?;
+    /// `attendant` hears of it when ssh waits for the user to sign in.
+    pub fn connect(&self, log: &dyn Fn(&str), attendant: Arc<dyn ssh::Attendant>) -> io::Result<Connection> {
+        let (channel, mut session) = ssh::open(&self.peer, &self.remote_command, attendant)?;
         macremote_transport::offer(channel, &self.options, log)
             .map_err(|error| session.failure().map_or(error, io::Error::other))
     }

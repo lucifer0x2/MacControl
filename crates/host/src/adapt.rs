@@ -73,8 +73,9 @@ pub struct Controller {
     native: (u32, u32),
     bitrate: f64,
     rung: usize,
-    /// Index of the best rung the viewer allows.
+    /// Index of the best rung the viewer allows, and the setting behind it.
     ceiling: usize,
+    ceiling_set: (MaxRes, u32),
     last_congestion_ms: u64,
     last_decrease_ms: Option<u64>,
     /// How bad the previous congested reading was; `None` after a calm one.
@@ -97,6 +98,7 @@ impl Controller {
             bitrate: bitrate_bps.clamp(MIN_BITRATE, MAX_BITRATE) as f64,
             rung: 0,
             ceiling: 0,
+            ceiling_set: (MaxRes::Auto, 0),
             last_congestion_ms: now_ms,
             last_decrease_ms: None,
             last_level_ms: None,
@@ -118,11 +120,19 @@ impl Controller {
     /// The viewer changed its maximum resolution (or, for `Auto`, its window).
     /// Takes effect at once: the user asked for it.
     pub fn set_ceiling(&mut self, cap: MaxRes, view_height: u32) -> Target {
+        self.ceiling_set = (cap, view_height);
         self.ceiling = ceiling_rung(self.native.1, cap, view_height);
         self.rung = self.best_rung_for_bitrate();
         self.below_since_ms = None;
         self.above_since_ms = None;
         self.target()
+    }
+
+    /// Another display, of another size, is shown from now on.
+    pub fn set_native(&mut self, native: (u32, u32)) -> Target {
+        self.native = native;
+        let (cap, view_height) = self.ceiling_set;
+        self.set_ceiling(cap, view_height)
     }
 
     pub fn update(&mut self, now_ms: u64, signals: Signals) -> Target {

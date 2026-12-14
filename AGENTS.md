@@ -90,6 +90,8 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 - The Rust transport (M2a) is in use. Video as datagrams (M2b) and a stream per frame (M2c) are
   built and off by default; M2c is recommended as the default, the decision is open.
 - The host is turned on and off with `macremote-host on|off|status`; the viewer asks for the address.
+- Fixed on 2026-12-14: a Tailscale sign-in check opens the browser and is waited for; the host
+  survives its main display being replaced ("Tailscale sign-in and sleeping displays" in the plan).
 - Not started: login window (M3); lid closed, audio, clipboard, several displays (M4).
 
 ## References

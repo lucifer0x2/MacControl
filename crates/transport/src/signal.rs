@@ -6,7 +6,7 @@
 
 mod channel;
 
-pub use channel::Channel;
+pub use channel::{Channel, Hold};
 
 use crate::nat::{Mapping, Nat};
 use crate::probe::Nonce;

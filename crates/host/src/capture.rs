@@ -12,10 +12,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass};
 use objc2_core_foundation::CFDictionary;
-use objc2_core_graphics::{
-    CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplayID, CGPreflightScreenCaptureAccess,
-    CGRequestScreenCaptureAccess,
-};
+use objc2_core_graphics::{CGMainDisplayID, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVPixelBuffer};
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
@@ -45,13 +42,6 @@ pub struct CaptureConfig {
 /// to show its prompt and list the app under Screen Recording.
 pub fn access_granted(request: bool) -> bool {
     CGPreflightScreenCaptureAccess() || (request && CGRequestScreenCaptureAccess())
-}
-
-/// Pixel size of the main display's current mode.
-pub fn native_size() -> Option<(u32, u32)> {
-    let mode = CGDisplayCopyDisplayMode(CGMainDisplayID())?;
-    let (w, h) = (CGDisplayMode::pixel_width(Some(&mode)), CGDisplayMode::pixel_height(Some(&mode)));
-    (w > 0 && h > 0).then_some((w as u32, h as u32))
 }
 
 struct Ivars {

@@ -15,6 +15,7 @@
 use macremote_transport::realtime::Clock;
 use macremote_transport::{ssh, Algorithm, Channel, Connection, Options};
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HEADER: usize = 16; // u32 length, u32 number, u64 send time (us)
@@ -84,6 +85,17 @@ fn now_us() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
 }
 
+/// The user reads the sign-in address among ssh's own messages.
+struct AtTerminal;
+
+impl ssh::Attendant for AtTerminal {
+    fn sign_in(&self, _url: &str) {}
+    fn signed_in(&self) {}
+    fn still_wanted(&self) -> bool {
+        true
+    }
+}
+
 fn main() {
     let args = parse();
     let log = |line: &str| eprintln!("[{}] {line}", args.mode);
@@ -97,7 +109,7 @@ fn main() {
                 "{} answer --cc {} --pace {} --window {} --mbps {} --fps {} --seconds {} --scene {}",
                 args.remote, args.cc, args.pace, args.window, args.mbps, args.fps, args.seconds, args.scene
             );
-            ssh::open(&args.peer, &command).and_then(|(channel, session)| {
+            ssh::open(&args.peer, &command, Arc::new(AtTerminal)).and_then(|(channel, session)| {
                 let started = Instant::now();
                 let connection = macremote_transport::offer(channel, &options(&args), &log)?;
                 log(&format!("connected in {:.1} s", started.elapsed().as_secs_f64()));

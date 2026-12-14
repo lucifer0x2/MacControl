@@ -223,6 +223,8 @@ crates/host/               binary macremote-host (runs on the host Mac)
   src/input.rs             CGEvent injection
   src/adapt.rs             bitrate, resolution and frame-rate controller (pure logic, tests in adapt/tests.rs)
   src/sendq.rs             outgoing queue and its backlog age (pure logic, unit tested)
+  src/display.rs           which display is the main one and its size, read by a fresh process
+  src/session/picture.rs   keeps the capture going when the system stops it or the main display changes
   src/lock.rs              lock state, waking the display
   src/cf.rs, src/log.rs    CoreFoundation helpers, log lines
 crates/viewer/             binary macremote-viewer (runs on the viewer Mac)
@@ -236,7 +238,8 @@ crates/viewer/             binary macremote-viewer (runs on the viewer Mac)
   src/input.rs             the content view: NSEvent capture, mapping to proto messages
   src/net.rs               connection and its threads; net/receive.rs: stream and datagrams in; net/frames.rs: streams
                            per frame in; net/decode.rs: the decoder thread; net/target.rs: which host is wanted;
-                           net/route.rs: ssh and the check of a typed address
+                           net/route.rs: ssh and the check of a typed address; net/signin.rs: sending the user to
+                           the browser when Tailscale wants a sign-in
   src/display/check.rs     decoder without a picture, for the viewer without a window
   src/stats.rs             frame delay measurement, feedback (pure logic, unit tested)
 scripts/
@@ -628,7 +631,7 @@ lock screen, because that would mean locking the host Mac.
 ```
 src/lib.rs            offer() for the viewer, answer() for the host
 src/signal.rs         signalling messages; signal/channel.rs: a channel with time limits
-src/ssh.rs            viewer side: the command on the host Mac, over ssh
+src/ssh.rs            viewer side: the command on the host Mac, over ssh; ssh/signin.rs: Tailscale's sign-in check
 src/local.rs          host side: the Unix socket and the relay that `signal` runs
 src/stun.rs, nat.rs   STUN binding requests; classifying the NAT from the answers
 src/probe.rs          the punch packets
@@ -1043,6 +1046,57 @@ Not checked: the form by eye, a host behind an ssh config alias, an ssh key
 that is refused, and `on` run in the host Mac's own Terminal on a machine
 where the permissions were never granted (the prompts should come from the
 host process, as before).
+
+## Tailscale sign-in and sleeping displays (2026-12-14)
+
+Two reasons why a viewer could not connect, both reported by the user.
+
+### Tailscale SSH wants a sign-in
+
+- With Tailscale SSH in "check mode" the server lets ssh in only after the user
+  has signed in again in a browser, every 12 hours by default. ssh prints the
+  address on standard error and waits in silence; the viewer gave up after its
+  15 s limit for the host's first answer.
+- `transport/src/ssh/signin.rs` reads that message. The time limit stops while
+  the sign-in is open (`Hold` in `signal/channel.rs`), for five minutes at most,
+  and Disconnect ends the wait at once.
+- The viewer opens the address in the default browser and says so in its status
+  text. Only `https://login.tailscale.com/` is ever opened, because the text
+  comes from the other machine. A control server of one's own is not recognised.
+- An attempt opens one tab. If it ends with the sign-in still open, the viewer
+  returns to the form instead of trying again, also after a lost connection:
+  every attempt gets a new address and would open another tab.
+- `--headless` and `pathtest` wait the same way; the address is in ssh's output.
+
+### The main display is replaced while the host runs
+
+- When a Mac's only lit display, an external one, sleeps, macOS puts a virtual
+  display with a new ID in its place and takes it away when the real one wakes.
+- In a process that was running by then `CGDisplayCopyDisplayMode` returns
+  nothing for the new main display, so every session ended with "cannot read
+  the main display's size" until the host was restarted. Measured in two
+  processes across the change, one of them with a reconfiguration callback and
+  a run loop: no mode in either, while `CGMainDisplayID` and `CGDisplayBounds`
+  stayed right. A process started afterwards reads the mode.
+- So the host asks a fresh copy of itself (`macremote-host display-size`, see
+  `display.rs`). It also wakes the display as soon as a viewer signals, seconds
+  before the session looks at it, and during a session it starts the capture
+  again when another display becomes the main one, with a new `Hello` if the
+  size differs.
+
+### What was checked
+
+On the real pair: the failure reproduced with the earlier host; the new host
+reached while the virtual display stood in (the real one woke 2 s before the
+session began, video at 3840x2160, a pointer event arrived). With a stand-in
+for ssh that prints Tailscale's lines: the viewer waited 20 s and then
+connected, and the window opened the default browser within a second. Unit
+tests: 180 in the workspace.
+
+Not checked: a real Tailscale check from request to acceptance (the wording of
+the request is from a real one, that of the acceptance from memory of
+Tailscale's documentation; if it differs the connection still goes on), and a
+display that changes in the middle of a session.
 
 ## Order of work and what "done" means
 

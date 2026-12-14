@@ -7,9 +7,9 @@ use crate::net::{check_peer, Link, Route};
 use crate::recent;
 use macremote_proto::MaxRes;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSPopUpButton, NSTextField, NSWindow};
+use objc2_app_kit::{NSPopUpButton, NSTextField, NSWindow, NSWorkspace};
 use objc2_av_foundation::AVSampleBufferDisplayLayer;
-use objc2_foundation::{ns_string, NSSize, NSString};
+use objc2_foundation::{ns_string, NSSize, NSString, NSURL};
 use std::cell::RefCell;
 
 pub(super) struct Ui {
@@ -63,6 +63,16 @@ impl Ui {
                 self.link.connect(route, false);
             }
             Err(problem) => self.form.show_error(problem),
+        }
+    }
+
+    /// Opens `url` in the user's default browser. The connection goes on by
+    /// itself once the user is done there.
+    pub fn open_in_browser(&self, url: &str) {
+        let opened = NSURL::URLWithString(&NSString::from_str(url))
+            .is_some_and(|target| NSWorkspace::sharedWorkspace().openURL(&target));
+        if !opened {
+            self.status.setStringValue(&NSString::from_str(&format!("Sign in to Tailscale at {url}")));
         }
     }
 

@@ -10,6 +10,7 @@ mod args;
 mod capture;
 mod cf;
 mod control;
+mod display;
 mod encoder;
 mod input;
 mod lock;
@@ -57,6 +58,11 @@ fn main() {
         "off" => nothing_more(command, rest).and_then(|_| control::off()),
         "status" => nothing_more(command, rest).and_then(|_| control::status()),
         "signal" => signal(rest),
+        // For the running host only, see `display`.
+        display::SIZE_COMMAND => {
+            display::print_size();
+            return;
+        }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             return;

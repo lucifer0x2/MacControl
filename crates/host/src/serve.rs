@@ -4,7 +4,7 @@
 use crate::args::Args;
 use crate::shutdown::{self, Current};
 use crate::status_file::{self, HostStatus};
-use crate::{capture, input, lock, log, session};
+use crate::{capture, display, input, lock, log, session};
 use macremote_transport::local;
 
 /// `options` is the command line the host was started with, for the status file.
@@ -21,7 +21,7 @@ pub fn run(args: Args, options: &[String]) -> ! {
         if screen { "granted" } else { "NOT granted" },
         if events { "granted" } else { "NOT granted" },
         if lock::is_locked() { "locked" } else { "unlocked" },
-        capture::native_size(),
+        display::size(),
     ));
     if args.check {
         std::process::exit(if screen && events { 0 } else { 1 });
@@ -50,6 +50,9 @@ pub fn run(args: Args, options: &[String]) -> ! {
             }
         };
         log::info("a viewer is signalling; opening the direct path");
+        // Opening it takes seconds, enough for a sleeping display to wake and
+        // become the main one again before the session looks at it.
+        lock::declare_user_activity();
         match macremote_transport::answer(channel, &args.transport, &|line| log::info(line)) {
             Ok(connection) => {
                 let peer = connection.handle.peer();

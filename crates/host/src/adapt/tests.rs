@@ -224,3 +224,15 @@ fn auto_follows_the_viewer_window() {
     assert_eq!(ceiling_rung(1080, MaxRes::Auto, 1000), 0);
     assert_eq!(ceiling_rung(1080, MaxRes::Auto, 700), 4);
 }
+
+#[test]
+fn another_display_keeps_the_viewers_setting() {
+    let mut c = Controller::new((3024, 1964), 0);
+    c.set_ceiling(MaxRes::P1080, 700);
+    let t = c.set_native((3840, 2160));
+    assert_eq!((t.width, t.height), (1920, 1080));
+    // Auto goes by the window, and by whether the new display has more than that.
+    c.set_ceiling(MaxRes::Auto, 1000);
+    assert_eq!(c.set_native((1920, 1080)).height, 1080);
+    assert_eq!(c.set_native((3024, 1964)).width, 1664);
+}

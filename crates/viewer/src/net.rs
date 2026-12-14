@@ -11,6 +11,7 @@ mod decode;
 mod frames;
 mod receive;
 mod route;
+mod signin;
 mod target;
 
 pub use route::{check_peer, Route, DEFAULT_REMOTE_COMMAND};
@@ -20,6 +21,7 @@ use crate::stats::{DelayTracker, Rates};
 use decode::Decode;
 use macremote_proto::{MaxRes, Message};
 use macremote_transport::{Connection, Handle, Writer};
+use signin::SignIn;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -39,8 +41,10 @@ pub trait Ui: Send + Sync {
     fn hello(&self, width: u32, height: u32);
     fn status(&self, text: String);
     fn connected(&self, connected: bool);
-    /// The first attempt to reach the host failed, and it is not retried.
+    /// The host could not be reached, and no further attempt follows.
     fn failed(&self, error: String);
+    /// The host lets this viewer in once the user has signed in at `url`.
+    fn sign_in(&self, url: &str);
 }
 
 #[derive(Default)]
@@ -57,7 +61,7 @@ struct Live {
 }
 
 pub struct Link {
-    target: Target,
+    target: Arc<Target>,
     /// Encoded messages for the connection's writer thread; `None` while
     /// not connected.
     outbox: Mutex<Option<Sender<Vec<u8>>>>,
@@ -73,7 +77,7 @@ pub struct Link {
 impl Link {
     pub fn new() -> Arc<Link> {
         Arc::new(Link {
-            target: Target::default(),
+            target: Arc::default(),
             outbox: Mutex::new(None),
             handle: Mutex::new(None),
             max_resolution: Mutex::new((MaxRes::Auto, 0, 0)),
@@ -136,7 +140,7 @@ impl Link {
         let (link, reader_ui) = (self.clone(), ui.clone());
         std::thread::Builder::new()
             .name("reader".into())
-            .spawn(move || link.read_forever(to_decoder, &*reader_ui))
+            .spawn(move || link.read_forever(to_decoder, reader_ui))
             .expect("spawn reader thread");
         let link = self.clone();
         std::thread::Builder::new()
@@ -148,24 +152,26 @@ impl Link {
             .expect("spawn ticker thread");
     }
 
-    fn read_forever(&self, to_decoder: Sender<Decode>, ui: &dyn Ui) {
+    fn read_forever(&self, to_decoder: Sender<Decode>, ui: Arc<dyn Ui>) {
         let epoch = Instant::now();
         loop {
             let Wanted { route, generation, retry } = self.target.wait();
             let mut reached = false;
             while self.target.holds(generation) {
                 ui.status(format!("Opening a direct path to {}…", route.peer));
-                match route.connect(&|line| eprintln!("{line}")) {
+                let sign_in = SignIn::new(ui.clone(), self.target.clone(), generation);
+                match route.connect(&|line| eprintln!("{line}"), sign_in.clone()) {
                     // Disconnect or another host while this one was being reached.
                     Ok(connection) if !self.target.holds(generation) => connection.handle.close(),
                     Ok(connection) => {
                         reached = true;
-                        self.serve(connection, &to_decoder, ui, epoch);
+                        self.serve(connection, &to_decoder, &*ui, epoch);
                         ui.connected(false);
                         let lost = self.target.holds(generation);
                         ui.status(if lost { "Connection lost" } else { "Not connected" }.to_string());
                     }
-                    Err(error) if !reached && !retry => {
+                    Err(_) if !self.target.holds(generation) => {}
+                    Err(error) if sign_in.left_open() || (!reached && !retry) => {
                         eprintln!("no connection: {error}");
                         self.target.give_up(generation);
                         ui.failed(error.to_string());
