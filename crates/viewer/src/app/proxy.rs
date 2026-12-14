@@ -35,7 +35,12 @@ impl net::Ui for UiProxy {
         self.on_main(move |ui| ui.fit_window(width, height));
     }
     fn status(&self, text: String) {
-        self.on_main(move |ui| ui.status.setStringValue(&NSString::from_str(&text)));
+        self.on_main(move |ui| {
+            // Figures from just before a pause would stay for the whole of it.
+            if !ui.paused.get() {
+                ui.status.setStringValue(&NSString::from_str(&text));
+            }
+        });
     }
     fn connected(&self, connected: bool) {
         self.on_main(move |ui| ui.on_connected(connected));
@@ -46,5 +51,8 @@ impl net::Ui for UiProxy {
     fn sign_in(&self, url: &str) {
         let url = url.to_string();
         self.on_main(move |ui| ui.open_in_browser(&url));
+    }
+    fn standby(&self) {
+        self.on_main(|ui| ui.show_standby());
     }
 }

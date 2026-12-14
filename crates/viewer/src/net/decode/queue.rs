@@ -24,6 +24,8 @@ pub struct Config {
 
 /// One access unit for the decoder.
 pub struct Picture {
+    /// The host numbers the frames of a connection in order.
+    pub number: u32,
     /// The format from this picture on; every key frame brings it.
     pub config: Option<Config>,
     pub capture_us: u64,
@@ -33,6 +35,13 @@ pub struct Picture {
     pub data: Vec<u8>,
     /// The frame's number, when the host wants to hear that it was decoded.
     pub confirm: Option<u32>,
+}
+
+/// What the decoder thread has to do next.
+pub enum Work {
+    /// Take away the picture that is shown.
+    Clear,
+    Decode(Next),
 }
 
 /// The next picture to decode.
@@ -61,6 +70,11 @@ struct State {
     /// Pictures were thrown away: up to the next that restarts, what comes
     /// builds on them.
     broken: bool,
+    paused: bool,
+    /// The picture that is shown has to go before another one comes.
+    clear: bool,
+    /// Pictures of a lower number are from before a pause.
+    first: u32,
 }
 
 impl DecodeQueue {
@@ -74,8 +88,25 @@ impl DecodeQueue {
         *self.state.lock().unwrap() = State::default();
     }
 
+    /// What waits is dropped and the picture that is shown goes; none is taken
+    /// before `resume`. The one being decoded goes as well once it is shown.
+    pub fn pause(&self) {
+        *self.state.lock().unwrap() = State { paused: true, clear: true, ..State::default() };
+        self.ready.notify_one();
+    }
+
+    /// Takes pictures again, from number `first` on.
+    pub fn resume(&self, host: &Arc<Outbox>, first: u32) {
+        let mut state = self.state.lock().unwrap();
+        let clear = state.clear;
+        *state = State { host: Arc::downgrade(host), first, clear, ..State::default() };
+    }
+
     pub fn push(&self, picture: Picture) {
         let mut state = self.state.lock().unwrap();
+        if state.paused || picture.number < state.first {
+            return;
+        }
         let overflowed = state.push(Instant::now(), picture);
         let host = if overflowed { state.host.upgrade() } else { None };
         drop(state);
@@ -85,11 +116,14 @@ impl DecodeQueue {
         }
     }
 
-    /// Blocks until there is a picture.
-    pub fn next(&self) -> Next {
+    /// Blocks until there is something to do.
+    pub fn next(&self) -> Work {
         let state = self.state.lock().unwrap();
-        let mut state = self.ready.wait_while(state, |state| state.waiting.is_empty()).unwrap();
-        state.take(Instant::now()).expect("waited for it")
+        let mut state = self.ready.wait_while(state, |state| state.waiting.is_empty() && !state.clear).unwrap();
+        if std::mem::take(&mut state.clear) {
+            return Work::Clear;
+        }
+        Work::Decode(state.take(Instant::now()).expect("waited for it"))
     }
 }
 
@@ -147,7 +181,16 @@ mod tests {
 
     /// Its number doubles as its capture time.
     fn picture(number: u64, restarts: bool, len: usize) -> Picture {
-        Picture { config: None, capture_us: number, keyframe: false, restarts, data: vec![0; len], confirm: None }
+        let data = vec![0; len];
+        Picture {
+            number: number as u32,
+            config: None,
+            capture_us: number,
+            keyframe: false,
+            restarts,
+            data,
+            confirm: None,
+        }
     }
 
     fn taken(state: &mut State, now: Instant) -> Option<(u64, u32, bool)> {

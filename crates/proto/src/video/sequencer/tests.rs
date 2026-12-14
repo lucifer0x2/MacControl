@@ -213,3 +213,20 @@ fn too_much_pending_is_let_go() {
     assert_eq!(stopped(&steps).len(), MAX_PENDING + 1);
     assert!(asked(&s.poll(300)).len() == 1);
 }
+
+#[test]
+fn after_a_pause_only_frames_from_after_it_count() {
+    let mut s = Sequencer::new(timing()).starting_at(9);
+    // Sent before the pause: a whole key frame, and one that builds on it.
+    whole(&mut s, 0, 7, &wire(7, KEY, 7));
+    whole(&mut s, 0, 8, &wire(8, DELTA, 7));
+    let steps = s.poll(0);
+    assert_eq!(shown(&steps), []);
+    assert_eq!(stopped(&steps), [7, 8]);
+    whole(&mut s, 20, 9, &wire(9, KEY, 9));
+    whole(&mut s, 53, 10, &wire(10, DELTA, 9));
+    let steps = s.poll(53);
+    assert_eq!(shown(&steps), [9, 10]);
+    assert_eq!(asked(&steps), []);
+    assert_eq!(s.take_lost(), 0, "the earlier ones are not lost");
+}

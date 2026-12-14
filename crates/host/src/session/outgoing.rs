@@ -13,11 +13,19 @@ use std::time::Instant;
 pub enum Outgoing {
     /// An encoded message for the stream.
     Message(Vec<u8>),
+    /// The same for a message that is part of the video.
+    VideoMessage(Vec<u8>),
     /// A video frame for the datagrams or for a stream of its own. `token`
     /// is what the encoder wants back once the viewer has confirmed the frame.
     Frame { info: FrameInfo, token: Option<i64>, body: Vec<u8> },
     /// Datagrams the viewer asked for again; these go on the urgent lane.
     Fragments(Vec<Vec<u8>>),
+}
+
+impl Outgoing {
+    pub fn is_video(&self) -> bool {
+        !matches!(self, Outgoing::Message(_))
+    }
 }
 
 pub type Queue = SendQueue<Outgoing>;
@@ -49,7 +57,7 @@ pub fn write_loop(lanes: Lanes, shared: Shared<'_>) {
     let send_all = |fragments: Vec<Vec<u8>>| fragments.into_iter().all(|fragment| datagrams.send(fragment).is_ok());
     while let Some(item) = queue.pop() {
         let delivered = match item {
-            Outgoing::Message(bytes) => writer.write_all(&bytes).is_ok(),
+            Outgoing::Message(bytes) | Outgoing::VideoMessage(bytes) => writer.write_all(&bytes).is_ok(),
             Outgoing::Fragments(fragments) => send_all(fragments),
             Outgoing::Frame { info, token, body } if mode == VideoMode::FrameStreams => {
                 // Nothing is kept to send again: the transport does that.

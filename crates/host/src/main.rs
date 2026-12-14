@@ -16,6 +16,7 @@ mod input;
 mod lock;
 mod log;
 mod other_host;
+mod power;
 mod sendq;
 mod serve;
 mod session;

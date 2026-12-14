@@ -84,6 +84,12 @@ impl Sequencer {
         }
     }
 
+    /// A new one that takes the frames numbered `first` and above: those below
+    /// are from before a pause, and neither shown nor missed.
+    pub fn starting_at(self, first: u32) -> Sequencer {
+        Sequencer { next_number: first, seen_end: first, ..self }
+    }
+
     /// The waits to go by from now on, as the path's round-trip time changes.
     pub fn set_timing(&mut self, timing: Timing) {
         self.timing = timing;
@@ -121,9 +127,11 @@ impl Sequencer {
         let info = header.info;
         self.seen_end = self.seen_end.max(info.number.saturating_add(1));
         self.baseline.note(now_ms, info.capture_us);
-        // Built on frames that were given up: it can never be shown.
+        // From before a pause, or built on frames that were given up: it can
+        // never be shown.
         let on_shown_chain = self.intact && info.chain == self.chain;
-        if info.kind == FrameKind::Delta && info.chain < self.next_number && !on_shown_chain {
+        let orphan = info.kind == FrameKind::Delta && info.chain < self.next_number && !on_shown_chain;
+        if orphan || info.number < self.next_number {
             self.slots.remove(&stream);
             self.stops.push(stream);
         }

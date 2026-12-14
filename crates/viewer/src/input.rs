@@ -175,6 +175,23 @@ impl VideoView {
         }
     }
 
+    /// The view leaves the window, and will not hear of it when the user
+    /// releases a button. Keys need nothing: their events say it all.
+    pub fn let_go(&self) {
+        self.ivars().held.set(0);
+        self.set_hide_cursor(false);
+    }
+
+    /// Hides the cursor if it is over the view already: AppKit reports only one
+    /// that comes in after the view has taken its place in the window.
+    pub fn take_over_pointer(&self) {
+        let Some(window) = self.window().filter(|window| window.isKeyWindow()) else { return };
+        let at = self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+        if self.mouse_inRect(at, self.bounds()) {
+            self.set_cursor_hidden(self.ivars().hide_cursor.get());
+        }
+    }
+
     /// The part of the view the video covers (aspect-fit, centred).
     pub fn video_rect(&self) -> NSRect {
         let bounds = self.bounds();

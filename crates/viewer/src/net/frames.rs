@@ -24,6 +24,7 @@ impl Link {
     /// Hands frames to the decoder until the connection ends.
     pub(super) fn read_frames(&self, receiver: FrameReceiver, epoch: Instant) {
         let mut sequencer = Sequencer::new(Timing::default());
+        let mut first_frame = Some(0);
         let behind_ms = std::env::var(BEHIND_VARIABLE).ok().and_then(|value| value.parse::<u64>().ok());
         let trace = std::env::var_os(TRACE_VARIABLE).is_some();
         let mut round_trip_read: Option<Instant> = None;
@@ -37,20 +38,35 @@ impl Link {
                     sequencer.set_timing(Timing { behind_ms: behind_ms.unwrap_or(timing.behind_ms), ..timing });
                 }
             }
-            let mut wait = if sequencer.waiting() { POLL_EVERY } else { ROUND_TRIP_EVERY };
+            let busy = first_frame.is_some() && sequencer.waiting();
+            let mut wait = if busy { POLL_EVERY } else { ROUND_TRIP_EVERY };
             for _ in 0..MAX_EVENTS_PER_ROUND {
-                match receiver.next(wait) {
-                    Ok(Some(FrameEvent::Opened { stream })) => {
+                let Ok(event) = receiver.next(wait) else { return };
+                // Before the event is used: it may be the first after a pause.
+                let wanted = self.first_frame();
+                if std::mem::replace(&mut first_frame, wanted) != wanted {
+                    // The round-trip time is read again at once.
+                    (sequencer, round_trip_read) = (Sequencer::new(Timing::default()), None);
+                    sequencer = sequencer.starting_at(wanted.unwrap_or(0));
+                    last_frame_ms = 0;
+                }
+                let Some(event) = event else { break };
+                wait = Duration::ZERO;
+                if wanted.is_none() {
+                    continue;
+                }
+                match event {
+                    FrameEvent::Opened { stream } => {
                         self.video_elsewhere.store(true, Relaxed);
                         sequencer.on_stream(now(), stream);
                     }
-                    Ok(Some(FrameEvent::Data { stream, bytes })) => sequencer.on_data(now(), stream, &bytes),
-                    Ok(Some(FrameEvent::End { stream })) => sequencer.on_end(stream),
-                    Ok(Some(FrameEvent::Reset { stream })) => sequencer.on_reset(stream),
-                    Ok(None) => break,
-                    Err(_) => return,
+                    FrameEvent::Data { stream, bytes } => sequencer.on_data(now(), stream, &bytes),
+                    FrameEvent::End { stream } => sequencer.on_end(stream),
+                    FrameEvent::Reset { stream } => sequencer.on_reset(stream),
                 }
-                wait = Duration::ZERO;
+            }
+            if first_frame.is_none() {
+                continue; // nothing is shown or asked for during a pause
             }
             let now_ms = now();
             for step in sequencer.poll(now_ms) {

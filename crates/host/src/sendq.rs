@@ -73,13 +73,14 @@ impl<T> SendQueue<T> {
         self.state.lock().unwrap().urgent.pop_front()
     }
 
-    /// Takes out the queued items that `unwanted` picks; the one being
-    /// written stays. Returns how many went.
+    /// Takes out the items that `unwanted` picks, the urgent ones too; the one
+    /// being written stays. Returns how many went.
     pub fn discard(&self, unwanted: impl Fn(&T) -> bool) -> usize {
         let mut state = self.state.lock().unwrap();
-        let before = state.items.len();
+        let before = state.items.len() + state.urgent.len();
         state.items.retain(|(_, item)| !unwanted(item));
-        before - state.items.len()
+        state.urgent.retain(|item| !unwanted(item));
+        before - state.items.len() - state.urgent.len()
     }
 
     /// The item returned by the last `pop` has been handed to the transport.
@@ -177,8 +178,9 @@ mod tests {
             q.push_at(t0 + Duration::from_millis(at), item);
         }
         assert_eq!(q.pop(), Some(1));
+        q.push_urgent(0);
         // The item being written is not in the queue any more, so it stays.
-        assert_eq!(q.discard(|item| *item < 4), 2);
+        assert_eq!(q.discard(|item| *item < 4), 3);
         assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(50)), 50);
         q.sent();
         assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(50)), 20);

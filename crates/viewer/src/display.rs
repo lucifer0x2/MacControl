@@ -37,6 +37,8 @@ pub trait FrameSink: Send {
     fn configure(&mut self, parameter_sets: &[Vec<u8>]) -> Result<(), ShowError>;
     /// Takes one access unit for immediate display.
     fn show(&mut self, data: &[u8], capture_us: u64) -> Result<(), ShowError>;
+    /// Takes away the picture that is shown, and the format.
+    fn clear(&mut self);
 }
 
 /// The decoding end of the layer, usable from the network thread.
@@ -79,6 +81,12 @@ impl FrameSink for VideoSink {
         // SAFETY: a complete, ready sample buffer.
         unsafe { self.renderer.enqueueSampleBuffer(&sample) };
         Ok(())
+    }
+
+    fn clear(&mut self) {
+        self.format = None;
+        // SAFETY: the renderer takes a flush from any thread.
+        unsafe { self.renderer.flushWithRemovalOfDisplayedImage_completionHandler(true, None) };
     }
 }
 

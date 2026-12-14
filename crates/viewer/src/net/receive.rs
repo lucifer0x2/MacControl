@@ -5,10 +5,12 @@
 //! cannot delay the arrival timestamps the host's rate control relies on.
 
 use super::decode::{Config, Picture};
+use super::standby::Paused;
 use super::{Link, Ui};
 use macremote_proto::video::{self, Assembler, Event, Frame, FrameKind, Timing};
 use macremote_proto::{read_message, Message, OLDEST_HOST_VERSION, PROTOCOL_VERSION};
-use macremote_transport::{Datagrams, Reader};
+use macremote_transport::Datagrams;
+use std::io::Read;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -24,7 +26,7 @@ pub(super) const TRACE_VARIABLE: &str = "MACREMOTE_TRACE_VIDEO";
 pub(super) const TRACE_STALL_AFTER_MS: u64 = 250;
 
 impl Link {
-    pub(super) fn read_stream(&self, mut reader: Reader, ui: &dyn Ui, epoch: Instant) {
+    pub(super) fn read_stream(&self, mut reader: impl Read, ui: &dyn Ui, epoch: Instant) {
         // Comes right before the key frame it belongs to.
         let mut config = None;
         loop {
@@ -50,12 +52,16 @@ impl Link {
                 Ok(Message::VideoConfig { width, height, parameter_sets, .. }) => {
                     config = Some(Config { width, height, parameter_sets });
                 }
-                Ok(Message::VideoFrame { capture_us, keyframe, data, .. }) => {
+                Ok(Message::VideoFrame { number, capture_us, keyframe, data }) => {
                     self.video_elsewhere.store(true, Relaxed);
+                    let config = config.take();
+                    if self.first_frame().is_none_or(|first| number < first) {
+                        continue;
+                    }
                     let arrival_us = epoch.elapsed().as_micros() as u64;
                     self.live.lock().unwrap().tracker.on_frame(capture_us, arrival_us, data.len());
-                    let config = config.take();
                     self.decoding.push(Picture {
+                        number,
                         config,
                         capture_us,
                         keyframe,
@@ -64,7 +70,11 @@ impl Link {
                         confirm: None,
                     });
                 }
-                Ok(Message::State { locked, .. }) => self.live.lock().unwrap().locked = locked,
+                Ok(Message::State { locked, .. }) => self.on_lock_state(locked, ui),
+                Ok(Message::Paused { first_frame, clipboard_sent, locked, lock_failed }) => {
+                    self.on_paused(Paused { first_frame, clipboard_sent, locked, lock_failed }, ui);
+                }
+                Ok(Message::Resumed { locked }) => self.on_resumed(locked, ui),
                 Ok(_) => {}
                 Err(_) => return,
             }
@@ -75,6 +85,7 @@ impl Link {
     /// the host turns out to send its video another way.
     pub(super) fn read_datagrams(&self, datagrams: Datagrams, epoch: Instant) {
         let mut assembler = Assembler::new(Timing::default());
+        let mut first_frame = Some(0);
         let mut round_trip_read: Option<Instant> = None;
         let trace = std::env::var_os(TRACE_VARIABLE).is_some();
         let (mut last_frame_ms, mut last_trace_ms) = (0u64, 0u64);
@@ -85,18 +96,27 @@ impl Link {
                     assembler.set_round_trip(handle.report().rtt.as_millis() as u64);
                 }
             }
-            match datagrams.receive(if assembler.waiting() { POLL_EVERY } else { ROUND_TRIP_EVERY }) {
-                Ok(Some(datagram)) => {
-                    if let Ok(fragment) = video::parse(&datagram) {
-                        assembler.on_fragment(epoch.elapsed().as_millis() as u64, &fragment);
-                    }
-                }
-                Ok(None) => {}
+            let busy = first_frame.is_some() && assembler.waiting();
+            let received = match datagrams.receive(if busy { POLL_EVERY } else { ROUND_TRIP_EVERY }) {
+                Ok(received) => received,
                 Err(_) => return,
-            }
+            };
             if self.video_elsewhere.load(Relaxed) {
                 // Asked here, the host would take it to be about that video.
                 return;
+            }
+            let wanted = self.first_frame();
+            if std::mem::replace(&mut first_frame, wanted) != wanted {
+                // The round-trip time is read again at once.
+                (assembler, round_trip_read) = (Assembler::new(Timing::default()), None);
+                assembler = assembler.starting_at(wanted.unwrap_or(0));
+                last_frame_ms = epoch.elapsed().as_millis() as u64;
+            }
+            if wanted.is_none() {
+                continue; // nothing is shown or asked for during a pause
+            }
+            if let Some(fragment) = received.as_deref().and_then(|datagram| video::parse(datagram).ok()) {
+                assembler.on_fragment(epoch.elapsed().as_millis() as u64, &fragment);
             }
             let now_ms = epoch.elapsed().as_millis() as u64;
             for event in assembler.poll(now_ms) {
@@ -143,6 +163,7 @@ impl Link {
             (None, body)
         };
         self.decoding.push(Picture {
+            number: info.number,
             config,
             capture_us: info.capture_us,
             keyframe,

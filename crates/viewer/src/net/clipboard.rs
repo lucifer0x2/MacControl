@@ -2,10 +2,10 @@
 //! says so, or kept the same on both by itself once the user switches that on.
 
 use super::outbox::Outbox;
-use super::Link;
+use super::{Link, Standby};
 use macremote_clipboard::{Clipboard, Told};
 use macremote_proto::{read_message, Message, NoClipboard, CLIPBOARD_SINCE};
-use macremote_transport::BulkReader;
+use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// What the clipboard is read or replaced for. That can wait for the user to
@@ -19,7 +19,8 @@ struct Whose {
 
 impl Whose {
     fn holds(&self) -> bool {
-        self.host.strong_count() > 0 && self.sync.as_ref().is_none_or(|sync| sync.strong_count() > 0)
+        self.host.upgrade().is_some_and(|host| host.is_open())
+            && self.sync.as_ref().is_none_or(|sync| sync.strong_count() > 0)
     }
 }
 
@@ -46,8 +47,12 @@ impl Link {
         let _ = self.clipboard.here.set(here);
     }
 
-    /// Whether a host is connected that knows about the clipboard.
+    /// Whether a host is connected that knows about the clipboard, and not
+    /// paused.
     pub fn clipboard_usable(&self) -> bool {
+        if self.standby() != Standby::Off {
+            return false;
+        }
         let live = self.live.lock().unwrap();
         live.connected && live.version >= CLIPBOARD_SINCE
     }
@@ -88,7 +93,7 @@ impl Link {
         }
     }
 
-    /// The host has said hello.
+    /// The host has said hello, or goes on after a pause.
     pub(super) fn clipboard_connected(&self) {
         if let Some(host) = self.clipboard_host().filter(|_| self.clipboard_automatic()) {
             host.send(&Message::WatchClipboard { on: true });
@@ -118,20 +123,24 @@ impl Link {
 
     /// Takes in what the host says about its clipboard until the connection
     /// ends.
-    pub(super) fn read_host_clipboard(&self, mut reader: BulkReader) {
+    pub(super) fn read_host_clipboard(&self, mut reader: impl Read) {
+        let mut received = 0;
         loop {
-            match read_message(&mut reader) {
-                Ok(Message::Clipboard { text }) => self.on_host_clipboard(text),
-                Ok(Message::NoClipboard(why)) => self.on_no_host_clipboard(why),
-                Ok(_) => {}
-                Err(_) => return,
+            let Ok(message) = read_message(&mut reader) else { return };
+            received += 1;
+            // Otherwise it left before a pause, however late it comes.
+            if let Some(host) = self.clipboard_from(received).filter(|_| self.clipboard_usable()) {
+                match message {
+                    Message::Clipboard { text } => self.on_host_clipboard(&host, text),
+                    Message::NoClipboard(why) => self.on_no_host_clipboard(&host, why),
+                    _ => {}
+                }
             }
         }
     }
 
-    fn on_host_clipboard(&self, text: String) {
-        let Some(host) = self.clipboard_host() else { return };
-        if let (Some(here), Some(whose)) = (self.clipboard.here.get(), self.welcome(&host)) {
+    fn on_host_clipboard(&self, host: &Arc<Outbox>, text: String) {
+        if let (Some(here), Some(whose)) = (self.clipboard.here.get(), self.welcome(host)) {
             here.put(text, whose);
         }
     }
@@ -146,10 +155,8 @@ impl Link {
         self.by_itself(host)
     }
 
-    fn on_no_host_clipboard(&self, why: NoClipboard) {
-        if let Some(host) = self.clipboard_host() {
-            host.clipboard_answered();
-        }
+    fn on_no_host_clipboard(&self, host: &Outbox, why: NoClipboard) {
+        host.clipboard_answered();
         self.notice(match why {
             NoClipboard::Nothing => "No text on the host's clipboard",
             NoClipboard::TooLong => "The host's clipboard is too long to fetch",

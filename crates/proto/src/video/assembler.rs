@@ -72,6 +72,12 @@ impl Assembler {
         }
     }
 
+    /// A new one that takes the frames numbered `first` and above: those below
+    /// are from before a pause, and neither shown nor missed.
+    pub fn starting_at(self, first: u32) -> Assembler {
+        Assembler { floor: first, seen_end: first, ..self }
+    }
+
     /// The path's round-trip time is known, or has changed.
     pub fn set_round_trip(&mut self, round_trip_ms: u64) {
         self.timing = Timing::for_round_trip(round_trip_ms);

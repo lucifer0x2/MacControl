@@ -1,7 +1,7 @@
 //! What is known about the connection while it lasts, and the ticker that
 //! turns it into feedback for the host and the status text for the user.
 
-use super::{Link, Ui};
+use super::{Link, Standby, Ui};
 use crate::stats::{DelayTracker, Rates};
 use macremote_proto::Message;
 use std::time::{Duration, Instant};
@@ -26,15 +26,42 @@ pub(super) struct Live {
     pub decoded: u64,
     pub undecodable: u64,
     notice: Option<(Instant, String)>,
+    /// When the user resumed, until the first picture after that is shown.
+    resumed: Option<Instant>,
+}
+
+impl Live {
+    /// After a pause what was measured before it says nothing.
+    pub fn start_afresh(&mut self) {
+        self.tracker.start_afresh();
+        self.rates = Rates::default();
+        self.resumed = Some(Instant::now());
+    }
+
+    /// A picture was shown.
+    pub fn on_shown(&mut self) {
+        self.decoded += 1;
+        if let Some(since) = self.resumed.take() {
+            eprintln!("resumed: the first picture came after {} ms", since.elapsed().as_millis());
+        }
+    }
 }
 
 impl Link {
+    /// From the host's first answer to the end of the connection.
+    pub fn connected(&self) -> bool {
+        self.live.lock().unwrap().connected
+    }
+
     /// Shows `text` in place of the figures for a moment.
     pub(super) fn notice(&self, text: impl Into<String>) {
         self.live.lock().unwrap().notice = Some((Instant::now(), text.into()));
     }
 
     pub(super) fn tick(&self, ui: &dyn Ui) {
+        if self.standby() != Standby::Off {
+            return;
+        }
         let mut live = self.live.lock().unwrap();
         if !live.connected {
             return;

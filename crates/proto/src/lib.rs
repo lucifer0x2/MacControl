@@ -15,5 +15,5 @@ pub use codec::DecodeError;
 pub use framing::{read_message, write_message, MAX_MESSAGE_LEN};
 pub use message::{
     buttons, Feedback, InputEvent, MaxRes, Message, NoClipboard, CLIPBOARD_SINCE, MAX_CLIPBOARD_LEN,
-    OLDEST_HOST_VERSION, PROTOCOL_VERSION,
+    OLDEST_HOST_VERSION, PROTOCOL_VERSION, STANDBY_SINCE,
 };

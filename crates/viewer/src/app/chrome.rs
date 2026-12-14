@@ -1,34 +1,60 @@
 //! The window's fixed furniture: the bar in the title bar and the menu.
 
-use super::clipboard_menu::{self, ClipboardMenu};
-use super::Delegate;
+use super::clipboard_menu::ClipboardMenu;
+use super::session_menu::SessionMenu;
+use super::{pull_down, Delegate};
 use macremote_proto::MaxRes;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSColor, NSFont, NSFontWeightRegular, NSLayoutAttribute, NSMenu, NSMenuItem, NSPopUpButton, NSTextAlignment,
-    NSTextField, NSTitlebarAccessoryViewController, NSView,
+    NSBackingStoreType, NSColor, NSFont, NSFontWeightRegular, NSLayoutAttribute, NSMenu, NSMenuItem, NSPopUpButton,
+    NSTextAlignment, NSTextField, NSTitlebarAccessoryViewController, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
-const BAR_SIZE: NSSize = NSSize { width: 620.0, height: 30.0 };
+const BAR_SIZE: NSSize = NSSize { width: 676.0, height: 30.0 };
 const POPUP_WIDTH: f64 = 110.0;
+
+/// The window, empty. `frame` is that of its content.
+pub(super) fn window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Miniaturizable
+        | NSWindowStyleMask::Resizable;
+    // SAFETY: standard window initialiser; the window is kept alive by `Ui`.
+    let window = unsafe {
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            frame,
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        window.setReleasedWhenClosed(false);
+        window
+    };
+    window.setTitle(ns_string!("MacRemote"));
+    window.setBackgroundColor(Some(&NSColor::blackColor()));
+    window.setContentMinSize(NSSize::new(480.0, 376.0));
+    window
+}
 
 pub(super) struct TopBar {
     pub bar: Retained<NSTitlebarAccessoryViewController>,
     pub status: Retained<NSTextField>,
     pub popup: Retained<NSPopUpButton>,
     pub clipboard: ClipboardMenu,
+    pub session: SessionMenu,
 }
 
-/// The bar at the right of the title bar: status text, then the clipboard
-/// and the maximum resolution.
+/// The bar at the right of the title bar: status text, then the session, the
+/// clipboard and the maximum resolution.
 pub(super) fn top_bar(mtm: MainThreadMarker, delegate: &Delegate) -> TopBar {
     let bar_view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), BAR_SIZE));
 
     let status = NSTextField::labelWithString(ns_string!("Starting…"), mtm);
-    let controls = clipboard_menu::WIDTH + 4.0 + POPUP_WIDTH + 8.0;
+    let controls = 2.0 * (pull_down::WIDTH + 4.0) + POPUP_WIDTH + 8.0;
     status.setFrame(NSRect::new(NSPoint::new(0.0, 7.0), NSSize::new(BAR_SIZE.width - controls - 8.0, 16.0)));
     status.setAlignment(NSTextAlignment::Right);
     // SAFETY: reading a constant.
@@ -38,9 +64,10 @@ pub(super) fn top_bar(mtm: MainThreadMarker, delegate: &Delegate) -> TopBar {
     status.setTextColor(Some(&NSColor::secondaryLabelColor()));
     bar_view.addSubview(&status);
 
-    let clipboard_at = NSPoint::new(BAR_SIZE.width - controls, 2.0);
-    let clipboard =
-        ClipboardMenu::new(mtm, delegate, NSRect::new(clipboard_at, NSSize::new(clipboard_menu::WIDTH, 26.0)));
+    let menu_at = |x: f64| NSRect::new(NSPoint::new(x, 2.0), NSSize::new(pull_down::WIDTH, 26.0));
+    let session = SessionMenu::new(mtm, delegate, menu_at(BAR_SIZE.width - controls));
+    bar_view.addSubview(&session.button);
+    let clipboard = ClipboardMenu::new(mtm, delegate, menu_at(BAR_SIZE.width - controls + pull_down::WIDTH + 4.0));
     bar_view.addSubview(&clipboard.button);
 
     let popup_frame =
@@ -60,7 +87,7 @@ pub(super) fn top_bar(mtm: MainThreadMarker, delegate: &Delegate) -> TopBar {
     let bar = NSTitlebarAccessoryViewController::new(mtm);
     bar.setView(&bar_view);
     bar.setLayoutAttribute(NSLayoutAttribute::Trailing);
-    TopBar { bar, status, popup, clipboard }
+    TopBar { bar, status, popup, clipboard, session }
 }
 
 /// The application menu, with Disconnect and Quit, and an Edit menu for the

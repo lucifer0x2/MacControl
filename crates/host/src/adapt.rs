@@ -135,6 +135,16 @@ impl Controller {
         self.set_ceiling(cap, view_height)
     }
 
+    /// Nothing was sent until now. That says nothing about the path, so the
+    /// bitrate stays and has to be proven again before it rises.
+    pub fn resume(&mut self, now_ms: u64) {
+        self.last_congestion_ms = now_ms;
+        self.last_increase_ms = now_ms;
+        self.last_level_ms = None;
+        self.below_since_ms = None;
+        self.above_since_ms = None;
+    }
+
     pub fn update(&mut self, now_ms: u64, signals: Signals) -> Target {
         let congested =
             signals.delay_p50_ms.is_some_and(|d| d > DELAY_LIMIT_MS) || signals.backlog_ms > BACKLOG_LIMIT_MS;

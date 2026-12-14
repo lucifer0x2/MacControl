@@ -1,12 +1,16 @@
 //! The application: one window with, in its title bar, the status text, the
-//! clipboard button and the maximum-resolution pop-up. It shows a form for the host's address until
-//! a host is chosen, and the video from then on (see `ui`).
+//! session and clipboard buttons and the maximum-resolution pop-up. It shows a
+//! form for the host's address until a host is chosen, and from then on the
+//! video, or that it is paused (see `ui`).
 
 mod chrome;
 mod clipboard_menu;
 mod connect;
 mod host_switch;
 mod proxy;
+mod pull_down;
+mod session_menu;
+mod standby;
 mod ui;
 
 use crate::display::VideoSink;
@@ -17,13 +21,11 @@ use connect::ConnectForm;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSColor, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask,
-};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSWindowDelegate};
 use objc2_av_foundation::{AVLayerVideoGravityResizeAspect, AVSampleBufferDisplayLayer};
-use objc2_foundation::{ns_string, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use proxy::UiProxy;
+use standby::StandbyView;
 use std::cell::OnceCell;
 use std::sync::Arc;
 use ui::Ui;
@@ -105,6 +107,30 @@ define_class!(
             }
         }
 
+        #[unsafe(method(pauseSession:))]
+        fn pause_session(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.link.pause(false);
+                ui.show_standby();
+            }
+        }
+
+        #[unsafe(method(pauseAndLock:))]
+        fn pause_and_lock(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.link.pause(true);
+                ui.show_standby();
+            }
+        }
+
+        #[unsafe(method(resumeSession:))]
+        fn resume_session(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.link.resume();
+                ui.show_standby();
+            }
+        }
+
         #[unsafe(method(maxResolutionChanged:))]
         fn max_resolution_changed(&self, _sender: Option<&AnyObject>) {
             if let Some(ui) = self.ivars().ui.get() {
@@ -153,25 +179,7 @@ pub fn run(start: Start) {
 
     let link = Link::new();
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 832.0));
-    let style = NSWindowStyleMask::Titled
-        | NSWindowStyleMask::Closable
-        | NSWindowStyleMask::Miniaturizable
-        | NSWindowStyleMask::Resizable;
-    // SAFETY: standard window initialiser; the window is kept alive by `Ui`.
-    let window = unsafe {
-        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            frame,
-            style,
-            NSBackingStoreType::Buffered,
-            false,
-        );
-        window.setReleasedWhenClosed(false);
-        window
-    };
-    window.setTitle(ns_string!("MacRemote"));
-    window.setBackgroundColor(Some(&NSColor::blackColor()));
-    window.setContentMinSize(NSSize::new(480.0, 376.0));
+    let window = chrome::window(mtm, frame);
 
     // SAFETY: plain object creation and property setters.
     let layer = unsafe {
@@ -192,7 +200,7 @@ pub fn run(start: Start) {
         unsafe { msg_send![super(this), init] }
     };
     app.setMainMenu(Some(&chrome::main_menu(mtm, &delegate)));
-    let chrome::TopBar { bar, status, popup, clipboard } = chrome::top_bar(mtm, &delegate);
+    let chrome::TopBar { bar, status, popup, clipboard, session } = chrome::top_bar(mtm, &delegate);
     window.addTitlebarAccessoryViewController(&bar);
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -205,9 +213,12 @@ pub fn run(start: Start) {
         view,
         layer: layer.clone(),
         form,
+        standby: StandbyView::new(mtm, &delegate),
+        paused: Default::default(),
         status,
         popup,
         clipboard,
+        session,
         link: link.clone(),
         remote_command,
         keep_cursor,

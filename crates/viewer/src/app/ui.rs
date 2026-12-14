@@ -1,11 +1,14 @@
-//! What the main thread holds after start-up, and the window's two faces:
-//! the form while not connected, the video once a host is chosen.
+//! What the main thread holds after start-up, and the window's faces: the form
+//! while not connected, the video once a host is chosen, and in its place that
+//! the session is paused.
 
 use super::clipboard_menu::ClipboardMenu;
 use super::connect::ConnectForm;
 use super::proxy::UiProxy;
+use super::session_menu::SessionMenu;
+use super::standby::{describe, StandbyView};
 use crate::input::VideoView;
-use crate::net::{check_peer, Link, Route};
+use crate::net::{check_peer, Link, Route, Standby};
 use crate::{recent, this_mac};
 use macremote_proto::MaxRes;
 use objc2::rc::Retained;
@@ -19,9 +22,13 @@ pub(super) struct Ui {
     pub view: Retained<VideoView>,
     pub layer: Retained<AVSampleBufferDisplayLayer>,
     pub form: ConnectForm,
+    pub standby: StandbyView,
+    /// The window says that the session is paused.
+    pub paused: Cell<bool>,
     pub status: Retained<NSTextField>,
     pub popup: Retained<NSPopUpButton>,
     pub clipboard: ClipboardMenu,
+    pub session: SessionMenu,
     pub link: std::sync::Arc<Link>,
     /// What ssh runs on the host, for every address typed.
     pub remote_command: String,
@@ -84,12 +91,49 @@ impl Ui {
 
     /// The host answered: it goes first in the recent hosts.
     pub fn on_connected(&self, connected: bool) {
-        self.view.set_hide_cursor(connected && !self.keep_cursor);
-        self.clipboard.set_usable(self.link.clipboard_usable());
+        self.leave_cursor_to_host(connected);
+        self.refresh_menus();
         if let Some(peer) = self.peer.borrow().as_deref().filter(|_| connected) {
             recent::remember(peer);
             self.form.set_recent(&recent::load());
         }
+    }
+
+    /// This Mac's cursor is hidden over the video only while there is a picture
+    /// with the host's in it.
+    fn leave_cursor_to_host(&self, connected: bool) {
+        self.view.set_hide_cursor(connected && !self.keep_cursor);
+    }
+
+    fn refresh_menus(&self) {
+        let host = self.paused.get() || self.view.window().is_some();
+        self.clipboard.set_usable(host && self.link.clipboard_usable());
+        self.session.show(host, self.link.standby_usable(), self.link.standby());
+    }
+
+    /// Brings the window in line with `Link::standby`, which may have changed
+    /// again since this was called for.
+    pub fn show_standby(&self) {
+        let standby = self.link.standby();
+        let paused = standby != Standby::Off;
+        if paused {
+            self.standby.show(standby);
+            self.status.setStringValue(&NSString::from_str(describe(standby).title));
+        }
+        if self.paused.replace(paused) != paused {
+            if paused {
+                self.view.let_go();
+                self.window.setContentView(Some(&self.standby.view));
+            } else {
+                self.window.setContentView(Some(&self.view));
+                self.window.makeFirstResponder(Some(&self.view));
+                // A connection that ended while it resumed leads here as well.
+                self.leave_cursor_to_host(self.link.connected());
+                self.view.take_over_pointer();
+                self.report_max_resolution();
+            }
+        }
+        self.refresh_menus();
     }
 
     /// Shows the video, which the connection to `peer` fills once it is up.
@@ -99,12 +143,13 @@ impl Ui {
         self.window.setContentView(Some(&self.view));
         self.window.makeFirstResponder(Some(&self.view));
         self.report_max_resolution();
+        self.refresh_menus();
     }
 
     /// Back to the address field, with why the last attempt failed if it did.
     pub fn show_form(&self, error: Option<&str>) {
-        self.view.set_hide_cursor(false);
-        self.clipboard.set_usable(false);
+        self.view.let_go();
+        self.paused.set(false);
         // The last host's last picture must not greet the next one.
         // SAFETY: the renderer takes a flush from any thread.
         unsafe { self.layer.sampleBufferRenderer().flushWithRemovalOfDisplayedImage_completionHandler(true, None) };
@@ -112,6 +157,7 @@ impl Ui {
         // Resize increments replace the video's aspect ratio.
         self.window.setContentResizeIncrements(NSSize::new(1.0, 1.0));
         self.window.setContentView(Some(&self.form.view));
+        self.refresh_menus();
         self.form.show_error(error.unwrap_or(""));
         self.window.makeFirstResponder(Some(&self.form.field));
         self.status.setStringValue(ns_string!("Not connected"));
