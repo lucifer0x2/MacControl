@@ -1,0 +1,55 @@
+# MacControl — plan
+
+Short index of what is required and what is open. The design, the measurements and their limits are
+in `docs/screenshare-plan.md`.
+
+## Goal
+
+Control one Mac from another on Apple silicon, over a direct UDP path between two NATed networks,
+written in Rust with our own screen sharing (not VNC).
+
+## Requirements decided by the user
+
+- HEVC, hardware encoded.
+- First case: the remote user is logged in and the screen is locked. The viewer shows the lock
+  screen and the user types the password themself.
+- When the path cannot keep up, lower the resolution (1080p, even 720p) and the frame rate, not only
+  the bitrate.
+- The viewer's top bar has a control for the maximum resolution.
+- Remote control is turned on and off from a command line inside the host app; `off` stops the host
+  and it stays off after the next login.
+- The viewer asks for the host's address.
+
+## Milestones
+
+| | Content | Status |
+| --- | --- | --- |
+| M1 | Host and viewer for the logged-in, locked case; HEVC; adaptation; resolution control | accepted 2026-12-03 |
+| M2a | Transport in Rust: STUN, birthday punch, signalling over ssh, QUIC, pacing | in use |
+| M2b | Video as datagrams with selective resend (`--datagram-video`) | built, off by default |
+| M2c | A QUIC stream per frame (`--frame-streams`) | built, off by default |
+| M3 | Login window, nobody logged in | later |
+| M4 | Lid closed without a display, audio, clipboard, several displays | later |
+
+## Acceptance criteria
+
+- M1 (met): with the host Mac logged in and locked, the user opens the viewer, sees the lock screen,
+  types the password and continues working; the top-bar control limits the resolution; under load the
+  stream steps down and back up instead of stalling.
+- Every change: the unit tests, clippy and the format check in `AGENTS.md` pass.
+- M3 and M4 have no acceptance criteria yet; agree on them with the user before starting.
+
+## Open decisions
+
+1. Make the stream per frame (M2c) the default? Recommended by the measurements, not switched.
+2. Keep the path busy while the send window is full, to shorten the pause after an outage
+   (a small datagram every 10–20 ms is the recommended next step).
+3. Rename crates, binaries, bundle identifier and variables from MacRemote to MacControl? A new
+   bundle identifier means granting Screen Recording and Accessibility again.
+
+## Known gaps
+
+- Two NATs that both map per destination cannot connect directly, and there is no relay to fall back
+  to. A pair of NATs that both keep one port is unit tested only.
+- The path is IPv4 only.
+- The size of a single frame is not capped.

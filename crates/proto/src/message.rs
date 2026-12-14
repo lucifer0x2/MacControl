@@ -1,0 +1,152 @@
+//! Message types. See `codec` for the byte layout.
+
+/// Bumped whenever the byte layout changes; sent in `Hello`.
+pub const PROTOCOL_VERSION: u16 = 2;
+
+/// Bits of `InputEvent::Pointer::buttons`.
+pub mod buttons {
+    pub const LEFT: u8 = 1;
+    pub const RIGHT: u8 = 2;
+    pub const MIDDLE: u8 = 4;
+}
+
+/// The viewer's choice in its top bar: a ceiling on the stream's resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaxRes {
+    /// No more pixels than the viewer's window can show.
+    #[default]
+    Auto,
+    /// Up to the host display's native resolution, whatever the window size.
+    Native,
+    P1440,
+    P1080,
+    P720,
+}
+
+impl MaxRes {
+    /// In the order the viewer lists them.
+    pub const ALL: [MaxRes; 5] = [MaxRes::Auto, MaxRes::Native, MaxRes::P1440, MaxRes::P1080, MaxRes::P720];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MaxRes::Auto => "Auto",
+            MaxRes::Native => "Native",
+            MaxRes::P1440 => "1440p",
+            MaxRes::P1080 => "1080p",
+            MaxRes::P720 => "720p",
+        }
+    }
+
+    /// The fixed height limit in pixels; `None` for `Auto` and `Native`.
+    pub fn height_cap(self) -> Option<u32> {
+        match self {
+            MaxRes::Auto | MaxRes::Native => None,
+            MaxRes::P1440 => Some(1440),
+            MaxRes::P1080 => Some(1080),
+            MaxRes::P720 => Some(720),
+        }
+    }
+
+    pub(crate) fn to_wire(self) -> u8 {
+        match self {
+            MaxRes::Auto => 0,
+            MaxRes::Native => 1,
+            MaxRes::P1440 => 2,
+            MaxRes::P1080 => 3,
+            MaxRes::P720 => 4,
+        }
+    }
+
+    pub(crate) fn from_wire(v: u8) -> Option<MaxRes> {
+        MaxRes::ALL.get(v as usize).copied()
+    }
+}
+
+/// What the viewer measured over the last feedback interval (about 250 ms).
+///
+/// The two machines' clocks are not synchronised, so delays are the excess over
+/// the lowest `arrival - capture` difference the viewer has seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Feedback {
+    pub frames: u16,
+    pub delay_p50_ms: u16,
+    pub delay_p95_ms: u16,
+    pub delay_max_ms: u16,
+    pub bytes: u32,
+    /// Frames the viewer could not show: given up on, or passed over on the
+    /// way to a frame it could show again.
+    pub lost: u16,
+    /// Frames that were shown only because fragments were sent again.
+    pub repaired: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InputEvent {
+    /// `code` is a macOS virtual keycode; `flags` are the device-independent
+    /// modifier bits (`NSEventModifierFlags` and `CGEventFlags` agree on them).
+    Key { code: u16, down: bool, flags: u32 },
+    /// `x` and `y` are 0..1 across the host display, origin top-left.
+    /// `buttons` is the set held after this event; `clicks` is the click count
+    /// (2 for a double click) and only matters when a button changes.
+    Pointer { x: f32, y: f32, buttons: u8, clicks: u8 },
+    /// Scroll deltas, in pixels when `precise`, otherwise in lines.
+    Scroll { dx: f32, dy: f32, precise: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    // host -> viewer
+    Hello {
+        version: u16,
+        width: u32,
+        height: u32,
+        locked: bool,
+    },
+    /// Precedes the first frame of every encoder session. `parameter_sets` are
+    /// the HEVC VPS, SPS and PPS without start codes or length prefixes.
+    VideoConfig {
+        width: u32,
+        height: u32,
+        fps: u8,
+        parameter_sets: Vec<Vec<u8>>,
+    },
+    /// `data` is one access unit as 4-byte-length-prefixed NAL units. Used
+    /// when the host sends video on the stream; it can send frames as
+    /// datagrams instead, see `video`.
+    VideoFrame {
+        number: u32,
+        capture_us: u64,
+        keyframe: bool,
+        data: Vec<u8>,
+    },
+    State {
+        locked: bool,
+        bitrate_bps: u32,
+    },
+    // viewer -> host
+    Input(InputEvent),
+    /// `view_width` and `view_height` are the viewer's video area in pixels,
+    /// used when `cap` is `Auto`.
+    MaxResolution {
+        cap: MaxRes,
+        view_width: u16,
+        view_height: u16,
+    },
+    Feedback(Feedback),
+    RequestKeyframe,
+    /// These fragments of `frame` did not arrive; none listed means the whole
+    /// frame.
+    Resend {
+        frame: u32,
+        fragments: Vec<u16>,
+    },
+    /// The viewer gave up on every frame below `from` that it has not shown,
+    /// and needs a frame numbered `from` or above that does not build on them.
+    Recover {
+        from: u32,
+    },
+    /// The viewer has decoded `frame`, which asked to be confirmed.
+    Confirm {
+        frame: u32,
+    },
+}

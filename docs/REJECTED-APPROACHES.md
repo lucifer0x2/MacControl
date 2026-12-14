@@ -1,0 +1,13 @@
+# Rejected approaches
+
+Reviving one of these needs the user's approval. Evidence is in `docs/screenshare-plan.md`.
+
+| Approach | Why it was dropped | Section |
+| --- | --- | --- |
+| VNC / the built-in Screen Sharing protocol | The user chose an own protocol with HEVC and adaptive resolution. | Goal |
+| Plain STUN hole punch alone | One NAT gives each destination a new random port, so the port STUN reports is not the one to send to. STUN still supplies the addresses and the NAT type for the birthday punch. | Network path |
+| Python tunnel (`natprobe forward`) as the transport | Used 99% of a core and collapsed to seconds of delay while the host was encoding; hid the backlog in TCP buffers. Kept for experiments only. | First runs on the real host |
+| quinn's own pacing | Releases bursts and depends on timers that fire late on macOS; the path drops bursts. Replaced by our pacer on a real-time thread. | The two things that had to be checked about quinn |
+| Cubic or BBR as the default controller | BBR lost 5.1% and Cubic had the worse p99 on this path, one run each. Still selectable with `--cc` for measurements. | The two things that had to be checked about quinn |
+| p95 frame delay as the congestion signal | Single late frames are normal; the stream walked down to 720p on a good path. The median is used. | First runs on the real host |
+| Normal (not low-latency) HEVC rate control | Ignores the average bitrate on hard content and offers no long-term references. | Spike outcomes |

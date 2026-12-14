@@ -1,0 +1,21 @@
+[package]
+name = "macremote-viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "MacRemote viewer: shows the host's screen and sends input"
+
+[dependencies]
+macremote-proto.workspace = true
+macremote-transport.workspace = true
+objc2.workspace = true
+block2.workspace = true
+dispatch2.workspace = true
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
+objc2-quartz-core.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-media.workspace = true
+objc2-core-video.workspace = true
+objc2-video-toolbox.workspace = true
+objc2-av-foundation.workspace = true

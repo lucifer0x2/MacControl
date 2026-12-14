@@ -1,0 +1,20 @@
+[package]
+name = "macremote-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Direct UDP path between two NATed Macs: STUN, birthday punch, signalling and QUIC on the punched socket"
+
+[dependencies]
+libc.workspace = true
+bytes = "1"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+quinn-proto = { version = "0.11", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+ring = "0.17"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
+
+[[bin]]
+name = "macremote-pathtest"
+path = "src/bin/pathtest.rs"

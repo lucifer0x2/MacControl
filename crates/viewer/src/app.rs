@@ -1,0 +1,225 @@
+//! The application: one window with, in its title bar, the maximum-resolution
+//! pop-up and the status text. It shows a form for the host's address until
+//! a host is chosen, and the video from then on (see `ui`).
+
+mod chrome;
+mod connect;
+mod ui;
+
+use crate::display::VideoSink;
+use crate::input::VideoView;
+use crate::net::{self, Link, Route};
+use crate::recent;
+use connect::ConnectForm;
+use dispatch2::{DispatchQueue, MainThreadBound};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSColor, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
+};
+use objc2_av_foundation::{AVLayerVideoGravityResizeAspect, AVSampleBufferDisplayLayer};
+use objc2_foundation::{ns_string, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use std::cell::OnceCell;
+use std::sync::Arc;
+use ui::Ui;
+
+/// How the viewer was started.
+pub struct Start {
+    /// Connect to this host at once instead of asking.
+    pub peer: Option<String>,
+    pub remote_command: String,
+    pub keep_cursor: bool,
+}
+
+struct Ivars {
+    ui: OnceCell<Ui>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; `Delegate` has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MacRemoteViewerDelegate"]
+    #[ivars = Ivars]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn should_terminate_after_last_window_closed(&self, _app: &NSApplication) -> bool {
+            true
+        }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _notification: &NSNotification) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.link.close();
+            }
+        }
+    }
+
+    unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _notification: &NSNotification) {
+            // During a live resize this fires for every step; wait for the end.
+            if let Some(ui) = self.ivars().ui.get().filter(|ui| !ui.window.inLiveResize()) {
+                ui.report_max_resolution();
+            }
+        }
+
+        #[unsafe(method(windowDidEndLiveResize:))]
+        fn window_did_end_live_resize(&self, _notification: &NSNotification) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.report_max_resolution();
+            }
+        }
+    }
+
+    impl Delegate {
+        #[unsafe(method(connectClicked:))]
+        fn connect_clicked(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.connect_typed();
+            }
+        }
+
+        #[unsafe(method(disconnect:))]
+        fn disconnect(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.link.disconnect();
+                ui.show_form(None);
+            }
+        }
+
+        #[unsafe(method(maxResolutionChanged:))]
+        fn max_resolution_changed(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.report_max_resolution();
+                // Keys go to the host again, not to the pop-up.
+                if ui.view.window().is_some() {
+                    ui.window.makeFirstResponder(Some(&ui.view));
+                }
+            }
+        }
+    }
+);
+
+/// Forwards notifications from the network threads to the main thread.
+struct UiProxy(Arc<MainThreadBound<Retained<Delegate>>>);
+
+impl UiProxy {
+    fn on_main(&self, work: impl FnOnce(&Ui) + Send + 'static) {
+        let delegate = self.0.clone();
+        DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+            if let Some(ui) = delegate.get(mtm).ivars().ui.get() {
+                work(ui);
+            }
+        });
+    }
+}
+
+impl net::Ui for UiProxy {
+    fn hello(&self, width: u32, height: u32) {
+        self.on_main(move |ui| ui.fit_window(width, height));
+    }
+    fn status(&self, text: String) {
+        self.on_main(move |ui| ui.status.setStringValue(&NSString::from_str(&text)));
+    }
+    fn connected(&self, connected: bool) {
+        self.on_main(move |ui| ui.on_connected(connected));
+    }
+    fn failed(&self, error: String) {
+        self.on_main(move |ui| ui.show_form(Some(&error)));
+    }
+}
+
+pub fn run(start: Start) {
+    let mtm = MainThreadMarker::new().expect("must start on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+    let link = Link::new();
+    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 832.0));
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Miniaturizable
+        | NSWindowStyleMask::Resizable;
+    // SAFETY: standard window initialiser; the window is kept alive by `Ui`.
+    let window = unsafe {
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            frame,
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        window.setReleasedWhenClosed(false);
+        window
+    };
+    window.setTitle(ns_string!("MacRemote"));
+    window.setBackgroundColor(Some(&NSColor::blackColor()));
+    window.setContentMinSize(NSSize::new(480.0, 312.0));
+
+    // SAFETY: plain object creation and property setters.
+    let layer = unsafe {
+        let layer = AVSampleBufferDisplayLayer::new();
+        if let Some(gravity) = AVLayerVideoGravityResizeAspect {
+            layer.setVideoGravity(gravity);
+        }
+        layer
+    };
+    let view = VideoView::new(mtm, frame, link.clone());
+    view.setLayer(Some(&layer));
+    view.setWantsLayer(true);
+    window.setContentView(Some(&view));
+
+    let delegate: Retained<Delegate> = {
+        let this = Delegate::alloc(mtm).set_ivars(Ivars { ui: OnceCell::new() });
+        // SAFETY: NSObject's initialiser.
+        unsafe { msg_send![super(this), init] }
+    };
+    app.setMainMenu(Some(&chrome::main_menu(mtm, &delegate)));
+    let (bar, status, popup) = chrome::top_bar(mtm, &delegate);
+    window.addTitlebarAccessoryViewController(&bar);
+    window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+
+    let form = ConnectForm::new(mtm, &delegate, &recent::load());
+    let Start { peer, remote_command, keep_cursor } = start;
+    let ui = Ui {
+        window: window.clone(),
+        view,
+        layer: layer.clone(),
+        form,
+        status,
+        popup,
+        link: link.clone(),
+        remote_command,
+        keep_cursor,
+        peer: Default::default(),
+    };
+    if delegate.ivars().ui.set(ui).is_err() {
+        unreachable!("the user interface is set once");
+    }
+    let proxy = UiProxy(Arc::new(MainThreadBound::new(delegate.clone(), mtm)));
+    link.start(Some(Box::new(VideoSink::new(&layer))), Arc::new(proxy));
+    let ui = delegate.ivars().ui.get().expect("just set");
+    match peer {
+        Some(peer) => {
+            ui.show_video(&peer);
+            let route = Route { peer, remote_command: ui.remote_command.clone(), options: Default::default() };
+            link.connect(route, true);
+        }
+        None => ui.show_form(None),
+    }
+
+    window.center();
+    window.makeKeyAndOrderFront(None);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    app.run();
+}
