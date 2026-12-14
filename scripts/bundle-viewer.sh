@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build MacRemote.app: the viewer, with the host inside it (bundle-host.sh
+# Build MacControl.app: the viewer, with the host inside it (bundle-host.sh
 # builds both). The viewer installs
 # that host when the user lets their Mac be controlled for the first time.
 set -euo pipefail

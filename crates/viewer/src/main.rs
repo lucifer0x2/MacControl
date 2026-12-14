@@ -1,4 +1,4 @@
-//! MacRemote viewer: shows the host's screen in a window and sends it input.
+//! MacControl viewer: shows the host's screen in a window and sends it input.
 
 mod app;
 mod awake;

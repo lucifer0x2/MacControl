@@ -17,7 +17,7 @@ const CONNECT_HEIGHT: f64 = 200.0;
 const GAP: f64 = 20.0;
 const PANEL: NSSize = NSSize { width: 420.0, height: CONNECT_HEIGHT + GAP + host_switch::HEIGHT };
 const BUTTON_WIDTH: f64 = 110.0;
-const HINT: &str = "The other Mac has to allow being controlled, with the switch below in its own MacRemote, \
+const HINT: &str = "The other Mac has to allow being controlled, with the switch below in its own MacControl, \
                     and has to accept this Mac's ssh key: no password is asked for.";
 
 pub(super) struct ConnectForm {

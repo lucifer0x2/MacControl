@@ -76,7 +76,7 @@ def notices(crates):
                 names.append(name)
     if missing:
         sys.exit("no license text found for: " + ", ".join(missing))
-    parts = ["MacRemote contains the open source software listed here, under the licenses that follow.\n"]
+    parts = ["MacControl contains the open source software listed here, under the licenses that follow.\n"]
     parts += ["{name} {version}: {license}, {repository}".format(**crate) for crate in crates]
     for text, names in texts.values():
         parts += ["", "=" * 80, textwrap.fill(", ".join(names), 80), "-" * 80, "", text]

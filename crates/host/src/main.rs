@@ -1,4 +1,4 @@
-//! MacRemote host: shares this Mac's main display with one viewer at a time.
+//! MacControl host: shares this Mac's main display with one viewer at a time.
 //!
 //! Meant to run as a LaunchAgent in the user's GUI session from a signed app
 //! bundle, so that the Screen Recording and Accessibility grants attach to it.

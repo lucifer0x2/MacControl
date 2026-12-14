@@ -93,7 +93,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: v${{ needs.build.outputs.version }}
           NOTES: |
-            For Macs with Apple silicon, macOS 14 or later. Unpack the zip and move MacRemote.app to Applications.
+            For Macs with Apple silicon, macOS 14 or later. Unpack the zip and move MacControl.app to Applications.
 
             The app is not notarized by Apple, so macOS refuses to open it the first time. Open System Settings > Privacy & Security and choose Open Anyway.
         run: |
@@ -101,5 +101,5 @@ jobs:
             echo "::notice::$TAG has been released already; nothing to publish."
             exit 0
           fi
-          gh release create "$TAG" release/* --target "$GITHUB_SHA" --title "MacRemote $TAG" \
+          gh release create "$TAG" release/* --target "$GITHUB_SHA" --title "MacControl $TAG" \
             --notes "$NOTES" --generate-notes

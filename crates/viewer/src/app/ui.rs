@@ -139,7 +139,7 @@ impl Ui {
     /// Shows the video, which the connection to `peer` fills once it is up.
     pub fn show_video(&self, peer: &str) {
         *self.peer.borrow_mut() = Some(peer.to_string());
-        self.window.setTitle(&NSString::from_str(&format!("MacRemote — {peer}")));
+        self.window.setTitle(&NSString::from_str(&format!("{} — {peer}", super::chrome::NAME)));
         self.window.setContentView(Some(&self.view));
         self.window.makeFirstResponder(Some(&self.view));
         self.report_max_resolution();
@@ -153,7 +153,7 @@ impl Ui {
         // The last host's last picture must not greet the next one.
         // SAFETY: the renderer takes a flush from any thread.
         unsafe { self.layer.sampleBufferRenderer().flushWithRemovalOfDisplayedImage_completionHandler(true, None) };
-        self.window.setTitle(ns_string!("MacRemote"));
+        self.window.setTitle(&NSString::from_str(super::chrome::NAME));
         // Resize increments replace the video's aspect ratio.
         self.window.setContentResizeIncrements(NSSize::new(1.0, 1.0));
         self.window.setContentView(Some(&self.form.view));

@@ -15,7 +15,7 @@ unsafe impl Send for Awake {}
 
 impl Awake {
     pub fn hold() -> Awake {
-        let reason = ns_string!("MacRemote is paused and keeps its connection");
+        let reason = ns_string!("MacControl is paused and keeps its connection");
         let options = NSActivityOptions::UserInitiated;
         Awake(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, reason))
     }

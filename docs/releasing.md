@@ -1,6 +1,6 @@
 # Releasing
 
-A release is one zip with `MacRemote.app` for Apple silicon. The app is the viewer and carries the
+A release is one zip with `MacControl.app` for Apple silicon. The app is the viewer and carries the
 host; its switch "Allow this Mac to be controlled" installs the host to `~/Applications`.
 
 ## Making one
@@ -12,7 +12,16 @@ host; its switch "Allow this Mac to be controlled" installs the host to `~/Appli
 that has been released already is built but not published again. *Run workflow* on GitHub does the
 same; on another branch it only builds, and the zip is an artifact of the run.
 
-On a Mac, `scripts/build-release.sh` makes the same files in `build/release`.
+On a Mac, `scripts/build-release.sh` makes the same files in `build/release`, signed with the identity in its
+keychain. That is the way to release while GitHub has no macOS runner for the workflow. On a clean checkout of `main`:
+
+```
+scripts/build-release.sh
+gh release create v<version> build/release/* --target "$(git rev-parse origin/main)" \
+  --title "MacControl v<version>" --notes-file <notes> --generate-notes
+```
+
+A run of the workflow that comes later finds the version released and publishes nothing.
 
 ## Signing
 

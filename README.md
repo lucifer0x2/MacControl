@@ -19,7 +19,8 @@ and no account.
 | Status | Early. Used and measured by its author on one pair of Macs |
 | License | MIT or Apache-2.0, at your choice |
 
-The app, its crates and its bundle identifiers still carry the project's earlier name, **MacRemote**.
+The part that runs on the controlled Mac, **MacRemote Host**, the crates and the bundle identifiers still carry
+the project's earlier name: macOS ties the permissions to it. Version 0.2.0 was released as MacRemote.
 
 ## What it looks like
 
@@ -28,9 +29,10 @@ The main window connects to another Mac and lets this one be controlled:
 ![The main window: an address field with a Connect button, and below it the switch "Allow this Mac to be controlled"](docs/images/main-window.png)
 
 Connected to a Mac whose screen is locked. The title bar shows size, frame rate, bitrate and delay, then
-the clipboard button and the maximum resolution:
+the clipboard button and the maximum resolution. The picture is from before version 0.2, which added the
+button for pausing and the name MacControl:
 
-![The lock screen of the other Mac in the MacRemote window, at 3024×1964 and 57 frames per second](docs/images/connected.jpg)
+![The lock screen of the other Mac in the app's window, at 3024×1964 and 57 frames per second](docs/images/connected.jpg)
 
 ## Good for, and not for
 
@@ -48,7 +50,7 @@ It does not do the following:
 
 ## Use
 
-1. Put `MacRemote.app` on both Macs: from the Releases page, or built as below. It is not notarized,
+1. Put `MacControl.app` on both Macs: from the Releases page, or built as below. It is not notarized,
    so macOS asks you to allow it under System Settings > Privacy & Security.
 2. On the Mac to be controlled, open it and switch on **Allow this Mac to be controlled**. Allow
    MacRemote Host under Screen Recording and Accessibility, then switch it off and on once.
@@ -92,7 +94,7 @@ a still screen takes next to nothing.
 
 ## Direct path and Tailscale compared
 
-Measured on 2026-12-14 between two Macs in different homes, both on Wi-Fi. MacRemote opened a direct path
+Measured on 2026-12-14 between two Macs in different homes, both on Wi-Fi. MacControl opened a direct path
 between these two networks. Tailscale 1.104.7 did not and used its relay in Hong Kong throughout.
 
 The two routers, which decide this:
@@ -150,7 +152,7 @@ ssh, and the viewer accepts no other certificate. The host opens no network port
 > - **The controlled Mac is in plain view.** Its display lights up and shows what you do, its keyboard
 >   works, and **it stays unlocked when you disconnect**. Lock it first, from its Apple menu or with
 >   Pause and Lock Host, and see that the window says it is locked.
-> - **The first ssh connection.** Make it at home and check the host key. MacRemote refuses a Mac that
+> - **The first ssh connection.** Make it at home and check the host key. MacControl refuses a Mac that
 >   ssh does not know yet, unless your ssh configuration says otherwise.
 > - **What the network still sees:** the public addresses of both Macs, and when and how much they send.
 >   The STUN servers see the addresses too.
@@ -171,7 +173,7 @@ cargo test --workspace
 MACREMOTE_SIGN_IDENTITY=- scripts/build-release.sh
 ```
 
-The second command leaves `MacRemote.app` in `build/` and the zip in `build/release/`. `-` signs without
+The second command leaves `MacControl.app` in `build/` and the zip in `build/release/`. `-` signs without
 a certificate; macOS then forgets both permissions with every new build. How to avoid that is in
 [docs/releasing.md](docs/releasing.md).
 

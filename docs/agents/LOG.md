@@ -184,3 +184,20 @@
   secrets. Merging the branch starts the release run and publishes v0.2.0.
 - Open: no run has got past "Test" on GitHub, so importing the certificate, the build and publishing are untried there.
   *Run workflow* on the branch tries all but the publishing. If GitHub has no macOS runner again, start the run anew.
+
+### v0.2.0 released from the user's Mac — 2026-12-15
+
+- The user merged `feat/standby` and asked for a build on this Mac, as the run on GitHub waits for a macOS runner again.
+  `scripts/build-release.sh` on the same tree as `main`, then `gh release create`; steps in `docs/releasing.md`.
+- Checks: the zip downloaded from the release has the right checksum and signature; the host in it meets the designated
+  requirement of the installed ones; neither program names the builder's home or user.
+
+### The app is called MacControl — 2026-12-15
+
+- On the user's request, on `feat/maccontrol-name`: the app's file, window, menus, messages, the release zip and its title.
+  Kept: `MacRemoteHost.app` with its path and log, the bundle identifiers, programs, crates, variables and the folder of
+  the recent hosts. macOS shows the host by its file name, whatever its `Info.plist` says, so the texts that send the user
+  to "MacRemote Host" in System Settings stay too.
+- Checks: 264 unit tests, clippy and format; the signed app was opened with a home folder of its own, where Dock, window
+  and menu say MacControl. `docs/images/main-window.png` is new, `connected.jpg` still shows the old name.
+- The version goes to 0.2.1, for a release under the new name: built on the user's Mac once the branch is merged.

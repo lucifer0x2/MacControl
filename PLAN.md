@@ -54,8 +54,9 @@ written in Rust with our own screen sharing (not VNC).
 1. Make the stream per frame (M2c) the default? Recommended by the measurements, not switched.
 2. Keep the path busy while the send window is full, to shorten the pause after an outage
    (a small datagram every 10–20 ms is the recommended next step).
-3. Rename crates, binaries, bundle identifier and variables from MacRemote to MacControl? A new
-   bundle identifier means granting Screen Recording and Accessibility again.
+3. Rename the rest from MacRemote to MacControl: crates, binaries, bundle identifiers, variables and
+   `MacRemoteHost.app`? The app itself was renamed on 2026-12-15. A new bundle identifier means granting Screen
+   Recording and Accessibility again, and viewers look for the host under its present path.
 4. Pause by itself when the viewer's Mac is locked or its window minimized, and end a standby after some
    time? Neither is built.
 

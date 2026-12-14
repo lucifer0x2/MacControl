@@ -1,4 +1,4 @@
-# MacRemote screen sharing: implementation plan
+# MacControl screen sharing: implementation plan
 
 Written 2026-12-03 as the working plan, with results added as they came. The
 measurements were made between two Macs of the author's, called "the viewer Mac"
@@ -261,7 +261,7 @@ scripts/
   run-viewer.sh            build and run the viewer; the window asks for the host unless MACREMOTE_PEER is set
   pathtest.sh              measure the transport alone on the real path
   measure-video.sh         one run of host and windowless viewer, with a summary of delays and pauses
-  bundle-viewer.sh         MacRemote.app: the viewer with the host inside it
+  bundle-viewer.sh         MacControl.app: the viewer with the host inside it
   build-release.sh         what a release consists of; ci/: steps only the build machine needs
   host/, viewer/           Info.plist of each app
 ```
