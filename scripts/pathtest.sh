@@ -4,6 +4,7 @@
 # Mac send frames for a while. Needs neither the host nor the viewer.
 #
 #   scripts/pathtest.sh [--mbps 12] [--fps 30] [--seconds 20] [--scene 6] [--pace 60] [--cc ceiling|cubic|bbr]
+#                       [--stun HOST:PORT,HOST:PORT]
 #
 # Prefix with MACREMOTE_PACER_TRACE=1 to see the sending side's pacer once a second.
 set -euo pipefail

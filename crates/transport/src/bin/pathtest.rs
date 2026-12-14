@@ -10,7 +10,9 @@
 //!
 //! Options (both modes): --cc ceiling|cubic|bbr, --pace MBPS (packet spacing),
 //! --window KB, --mbps N, --fps N, --seconds N, --scene FACTOR (a frame this
-//! many times larger every five seconds).
+//! many times larger every five seconds), --stun HOST:PORT,HOST:PORT (other
+//! STUN servers: ones inside a VPN make both ends meet there, see
+//! `tools/natprobe/stunserver.py`).
 
 use macremote_transport::realtime::Clock;
 use macremote_transport::{ssh, Algorithm, Channel, Connection, Options};
@@ -33,6 +35,7 @@ struct Args {
     fps: u32,
     seconds: u32,
     scene: f64,
+    stun: String,
 }
 
 fn parse() -> Args {
@@ -48,6 +51,7 @@ fn parse() -> Args {
         fps: 30,
         seconds: 20,
         scene: 6.0,
+        stun: String::new(),
     };
     while let Some(flag) = all.next() {
         let value = all.next().unwrap_or_else(|| fail(&format!("{flag} needs a value")));
@@ -62,6 +66,7 @@ fn parse() -> Args {
             "--fps" => args.fps = number() as u32,
             "--seconds" => args.seconds = number() as u32,
             "--scene" => args.scene = number(),
+            "--stun" => args.stun = value,
             other => fail(&format!("unknown option {other}")),
         }
     }
@@ -78,6 +83,9 @@ fn options(args: &Args) -> Options {
     options.tuning.algorithm = Algorithm::parse(&args.cc).unwrap_or_else(|| fail("--cc: ceiling, cubic or bbr"));
     options.tuning.max_pacing_bps = args.pace.max(1) * 1_000_000;
     options.tuning.send_window_bytes = args.window * 1024;
+    if !args.stun.is_empty() {
+        options.path.stun_servers = args.stun.split(',').map(str::to_string).collect();
+    }
     options
 }
 
@@ -105,10 +113,13 @@ fn main() {
             macremote_transport::answer(channel, &options(&args), &log).and_then(|c| send_frames(c, &args))
         }
         "offer" => {
-            let command = format!(
+            let mut command = format!(
                 "{} answer --cc {} --pace {} --window {} --mbps {} --fps {} --seconds {} --scene {}",
                 args.remote, args.cc, args.pace, args.window, args.mbps, args.fps, args.seconds, args.scene
             );
+            if !args.stun.is_empty() {
+                command += &format!(" --stun {}", args.stun);
+            }
             ssh::open(&args.peer, &command, Arc::new(AtTerminal)).and_then(|(channel, session)| {
                 let started = Instant::now();
                 let connection = macremote_transport::offer(channel, &options(&args), &log)?;
@@ -131,6 +142,7 @@ fn send_frames(mut connection: Connection, args: &Args) -> io::Result<()> {
     let frame_bytes = args.mbps * 1e6 / 8.0 / args.fps as f64;
     let (mut late_max, mut blocked_max, mut blocked_total) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut round_trips = Vec::new();
     // An ordinary sleep in a process started over ssh runs many times too
     // long, which would send the frames in clumps.
     let clock = Clock::new();
@@ -154,19 +166,21 @@ fn send_frames(mut connection: Connection, args: &Args) -> io::Result<()> {
         connection.writer.write_all(&frame)?;
         blocked_max = blocked_max.max(writing.elapsed());
         blocked_total += writing.elapsed();
+        round_trips.push(connection.handle.report().rtt);
     }
+    round_trips.sort();
     connection.writer.write_all(&[0, 0, 0, 12, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0])?;
     let mut rest = [0u8; 1];
     let _ = connection.reader.read(&mut rest); // the receiver closes when it has everything
     let report = connection.handle.report();
     eprintln!(
-        "[answer] sent {} packets, lost {} ({:.2}%), {} congestion events, rtt {:.1} ms, pacing {:.0} Mbps, mtu {} | \
+        "[answer] sent {} packets, lost {} ({:.2}%), {} congestion events, median rtt {:.1} ms, pacing {:.0} Mbps, mtu {} | \
          sender late max {:.1} ms | write blocked max {:.0} ms, total {:.0} ms",
         report.sent_packets,
         report.lost_packets,
         100.0 * report.lost_packets as f64 / report.sent_packets.max(1) as f64,
         report.congestion_events,
-        report.rtt.as_secs_f64() * 1e3,
+        round_trips.get(round_trips.len() / 2).map_or(0.0, |rtt| rtt.as_secs_f64() * 1e3),
         report.pacing_bps as f64 / 1e6,
         report.mtu,
         late_max.as_secs_f64() * 1e3,
