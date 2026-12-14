@@ -7,6 +7,7 @@ license.workspace = true
 description = "The Mac's clipboard for the MacRemote host and viewer: read, replace, watch"
 
 [dependencies]
+macremote-proto.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true

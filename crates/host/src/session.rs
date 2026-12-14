@@ -2,6 +2,7 @@
 //! adaptation loop deciding bitrate, size and frame rate.
 
 mod clipboard;
+mod coming;
 mod io;
 mod outgoing;
 mod picture;

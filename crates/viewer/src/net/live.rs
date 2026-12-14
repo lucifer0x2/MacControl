@@ -54,7 +54,7 @@ impl Link {
             None => "Connected, waiting for video…".to_string(),
         };
         live.ticks += 1;
-        if live.ticks % LOG_EVERY_TICKS == 0 {
+        if live.ticks.is_multiple_of(LOG_EVERY_TICKS) {
             eprintln!("{text} | decoded {}, refused {}", live.decoded, live.undecodable);
         }
         match &live.notice {

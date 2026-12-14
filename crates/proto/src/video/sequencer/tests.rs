@@ -44,6 +44,7 @@ pub(super) fn asked(steps: &[Step]) -> Vec<u32> {
 #[test]
 fn whole_frames_come_out_in_order_and_nothing_is_asked() {
     let mut s = Sequencer::new(timing());
+    assert!(!s.waiting(), "the host may send its video another way");
     whole(&mut s, 0, 0, &wire(0, KEY, 0));
     whole(&mut s, 34, 1, &wire(1, DELTA, 0));
     whole(&mut s, 67, 2, &wire(2, DELTA, 0));
@@ -53,6 +54,7 @@ fn whole_frames_come_out_in_order_and_nothing_is_asked() {
     let Step::Frame(first) = &steps[0] else { panic!() };
     assert_eq!(first.body, vec![0u8; 300]);
     assert_eq!(s.take_lost(), 0);
+    assert!(!s.waiting());
     assert!(s.poll(5_000).is_empty(), "a quiet, intact stream needs nothing");
 }
 

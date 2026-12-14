@@ -143,7 +143,14 @@ impl Sequencer {
         }
     }
 
-    /// What to do now. Call after every event and every few milliseconds.
+    /// Whether time alone can give `poll` something to do. While it cannot,
+    /// `poll` need not be called before the next event.
+    pub fn waiting(&self) -> bool {
+        !self.slots.is_empty() || self.shown_late || (self.asked_ms.is_some() && !self.intact)
+    }
+
+    /// What to do now. Call after every event and, while `waiting`, every few
+    /// milliseconds.
     pub fn poll(&mut self, now_ms: u64) -> Vec<Step> {
         let mut steps = Vec::new();
         let bytes: usize = self.slots.values().map(Slot::bytes).sum();

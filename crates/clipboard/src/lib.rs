@@ -9,7 +9,3 @@ mod board;
 mod worker;
 
 pub use worker::{Clipboard, Told};
-
-/// Longer text is not sent: it would hold up input and, on an ordered stream,
-/// the video.
-pub const MAX_LEN: usize = 1024 * 1024;

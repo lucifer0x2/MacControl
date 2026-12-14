@@ -34,6 +34,7 @@ fn samples() -> Vec<Message> {
         Message::Confirm { frame: 40 },
         Message::RequestClipboard,
         Message::WatchClipboard { on: true },
+        Message::ClipboardComing,
         Message::NoClipboard(NoClipboard::Nothing),
         Message::NoClipboard(NoClipboard::TooLong),
         Message::NoClipboard(NoClipboard::Denied),
@@ -108,6 +109,14 @@ fn bad_field_values_are_rejected() {
     assert_eq!(Message::decode(&[16, 7]), Err(DecodeError::BadValue("input kind")));
     assert_eq!(Message::decode(&[5, 3]), Err(DecodeError::BadValue("no clipboard")));
     assert_eq!(Message::decode(&[32, b'a', 0xff]), Err(DecodeError::BadValue("clipboard text")));
+}
+
+#[test]
+fn a_clipboard_longer_than_the_limit_is_refused() {
+    let longest = Message::Clipboard { text: "a".repeat(MAX_CLIPBOARD_LEN) };
+    assert_eq!(Message::decode(&longest.encode()[4..]), Ok(longest));
+    let too_long = Message::Clipboard { text: "a".repeat(MAX_CLIPBOARD_LEN + 1) };
+    assert_eq!(Message::decode(&too_long.encode()[4..]), Err(DecodeError::BadValue("clipboard length")));
 }
 
 #[test]

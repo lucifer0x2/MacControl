@@ -1,7 +1,8 @@
 //! An established connection, for callers that use threads instead of async:
-//! a blocking reader, a blocking writer, datagrams, a stream per frame, and
-//! a handle for statistics and close.
+//! a blocking reader, a blocking writer, datagrams, a stream per frame, a way
+//! for large data nobody waits for, and a handle for statistics and close.
 
+use crate::bulk::{self, BulkReader, BulkWriter};
 use crate::datagram::Datagrams;
 use crate::frames::FrameStreams;
 use quinn::{ConnectionError, Endpoint, ReadError, RecvStream, SendStream, VarInt};
@@ -20,6 +21,8 @@ pub struct Connection {
     pub writer: Writer,
     pub datagrams: Datagrams,
     pub frames: FrameStreams,
+    pub bulk_reader: BulkReader,
+    pub bulk_writer: BulkWriter,
     pub handle: Handle,
 }
 
@@ -32,11 +35,14 @@ impl Connection {
         recv: RecvStream,
         pacing_bps: Arc<AtomicU64>,
     ) -> Connection {
+        let (bulk_reader, bulk_writer) = bulk::ends(&runtime, &connection);
         Connection {
             reader: Reader { runtime: runtime.clone(), recv },
             writer: Writer { runtime: runtime.clone(), send },
             datagrams: Datagrams::new(runtime.clone(), connection.clone()),
             frames: FrameStreams::new(runtime.clone(), connection.clone()),
+            bulk_reader,
+            bulk_writer,
             handle: Handle { runtime, endpoint, connection, pacing_bps },
         }
     }
@@ -130,9 +136,16 @@ impl Handle {
     }
 
     /// Ends the connection; blocked readers and writers on both ends return.
-    pub fn close(&self) {
+    /// Does not wait: the closing packet leaves on the transport's own threads,
+    /// so `close` has to follow before the last of the connection is dropped.
+    pub fn hang_up(&self) {
         self.connection.close(VarInt::from_u32(0), b"");
         self.endpoint.close(VarInt::from_u32(0), b"");
+    }
+
+    /// `hang_up`, and waits up to `CLOSE_FLUSH` for the closing packet to leave.
+    pub fn close(&self) {
+        self.hang_up();
         let _ = self.runtime.block_on(async { tokio::time::timeout(CLOSE_FLUSH, self.endpoint.wait_idle()).await });
     }
 }

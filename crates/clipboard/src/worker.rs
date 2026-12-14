@@ -8,10 +8,11 @@ use std::time::Duration;
 /// macOS has no notification for a copy, so the change count is polled.
 const LOOK_EVERY: Duration = Duration::from_millis(400);
 
-enum Ask {
-    Give,
-    Put(String),
-    Watch(bool),
+enum Ask<S> {
+    Give(S),
+    Put(String, S),
+    /// `None` ends the watching.
+    Watch(Option<S>),
 }
 
 /// What came of a request, or of watching.
@@ -26,72 +27,94 @@ pub enum Told {
     Denied,
     /// Text of this many characters is on the clipboard now.
     Put(usize),
+    /// macOS did not take the text.
+    NotPut,
 }
 
 /// Dropping it ends the thread.
-pub struct Clipboard {
-    asks: Sender<Ask>,
+///
+/// Every request says whose it is, and what comes of it is told with that: by
+/// the time macOS lets a read through, somebody else may be asking. What no
+/// longer holds by then, or when its turn comes, is dropped: the clipboard is
+/// neither read nor replaced for it, and nothing is told.
+pub struct Clipboard<S> {
+    asks: Sender<Ask<S>>,
 }
 
-impl Clipboard {
-    /// `tell` is called on the clipboard's thread.
-    pub fn start(tell: impl Fn(Told) + Send + 'static) -> Clipboard {
-        Clipboard::on(Board::open, tell)
+impl<S: Send + 'static> Clipboard<S> {
+    /// `holds` says whether something is still to be done for somebody. Both
+    /// are called on the clipboard's thread. While `tell` runs nothing else is
+    /// done, so one that sends what it is told is never given more than it
+    /// can send.
+    pub fn start(
+        holds: impl Fn(&S) -> bool + Send + 'static,
+        tell: impl FnMut(&S, Told) + Send + 'static,
+    ) -> Clipboard<S> {
+        Clipboard::on(Board::open, holds, tell)
     }
 
-    fn on(open: impl FnOnce() -> Board + Send + 'static, tell: impl Fn(Told) + Send + 'static) -> Clipboard {
+    fn on(
+        open: impl FnOnce() -> Board + Send + 'static,
+        holds: impl Fn(&S) -> bool + Send + 'static,
+        tell: impl FnMut(&S, Told) + Send + 'static,
+    ) -> Clipboard<S> {
         let (asks, asked) = mpsc::channel();
         std::thread::Builder::new()
             .name("clipboard".into())
-            .spawn(move || work(open(), asked, tell))
+            .spawn(move || work(open(), asked, holds, tell))
             .expect("spawn clipboard thread");
         Clipboard { asks }
     }
 
     /// Tells what the clipboard holds.
-    pub fn give(&self) {
-        let _ = self.asks.send(Ask::Give);
+    pub fn give(&self, whose: S) {
+        let _ = self.asks.send(Ask::Give(whose));
     }
 
     /// Puts `text` on the clipboard.
-    pub fn put(&self, text: String) {
-        let _ = self.asks.send(Ask::Put(text));
+    pub fn put(&self, text: String, whose: S) {
+        let _ = self.asks.send(Ask::Put(text, whose));
     }
 
-    /// From now on, or no longer, tells whatever the user copies. What is on
-    /// the clipboard already is not told.
-    pub fn watch(&self, on: bool) {
-        let _ = self.asks.send(Ask::Watch(on));
+    /// From now on tells whatever the user copies, or with `None` no longer.
+    /// What is on the clipboard already is not told.
+    pub fn watch(&self, whose: Option<S>) {
+        let _ = self.asks.send(Ask::Watch(whose));
     }
 }
 
-fn work(mut board: Board, asked: Receiver<Ask>, tell: impl Fn(Told)) {
-    let mut watching = false;
+fn work<S>(mut board: Board, asked: Receiver<Ask<S>>, holds: impl Fn(&S) -> bool, mut tell: impl FnMut(&S, Told)) {
+    // Looked at once more here, as a read may have taken minutes.
+    let mut tell = |whose: &S, what: Told| {
+        if holds(whose) {
+            tell(whose, what);
+        }
+    };
+    let mut watcher: Option<S> = None;
     loop {
-        let ask = if watching {
+        let ask = if watcher.is_some() {
             asked.recv_timeout(LOOK_EVERY)
         } else {
             asked.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         let done = autoreleasepool(|_| {
             match ask {
-                Ok(Ask::Give) => tell(told(board.read())),
-                Ok(Ask::Put(text)) => {
-                    if board.write(&text) {
-                        tell(Told::Put(text.chars().count()));
-                    }
+                Ok(Ask::Give(whose)) if holds(&whose) => tell(&whose, told(board.read())),
+                Ok(Ask::Put(text, whose)) if holds(&whose) => {
+                    let put = board.write(&text);
+                    tell(&whose, if put { Told::Put(text.chars().count()) } else { Told::NotPut });
                 }
-                Ok(Ask::Watch(on)) => {
-                    watching = on;
+                Ok(Ask::Give(_) | Ask::Put(..)) => {}
+                Ok(Ask::Watch(whose)) => {
+                    watcher = whose;
                     board.changed();
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if board.changed() && !board.concealed() {
-                        // Pictures and files are copied too; nobody asked
-                        // for those, so there is nothing to tell.
-                        match board.read() {
-                            Held::Nothing => {}
-                            held => tell(told(held)),
+                    if let Some(whose) = watcher.as_ref().filter(|whose| holds(whose)) {
+                        // Pictures and files are copied too; nobody asked for
+                        // those, so there is nothing to tell.
+                        if let Some(held) = board.copied().filter(|held| *held != Held::Nothing) {
+                            tell(whose, told(held));
                         }
                     }
                 }
@@ -115,67 +138,4 @@ fn told(held: Held) -> Told {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::board::tests::{mark_concealed, private};
-
-    const SOON: Duration = Duration::from_secs(5);
-    const A_WHILE: Duration = Duration::from_millis(1000);
-
-    /// Moves a board to the thread that will own it.
-    struct Moved(Board);
-    // SAFETY: the test hands it over and does not keep it.
-    unsafe impl Send for Moved {}
-
-    fn start() -> (Clipboard, Board, Receiver<Told>) {
-        let (ours, user) = private();
-        let ours = Moved(ours);
-        let (sender, told) = mpsc::channel();
-        let open = move || {
-            let whole = ours;
-            whole.0
-        };
-        (Clipboard::on(open, move |what| drop(sender.send(what))), user, told)
-    }
-
-    #[test]
-    fn it_gives_and_takes_text_when_asked() {
-        let (clipboard, mut user, told) = start();
-        clipboard.give();
-        assert_eq!(told.recv_timeout(SOON), Ok(Told::Nothing));
-        user.write("copied here");
-        assert!(told.recv_timeout(A_WHILE).is_err(), "nobody asked");
-        clipboard.give();
-        assert_eq!(told.recv_timeout(SOON), Ok(Told::Text("copied here".into())));
-        clipboard.put("từ xa".into());
-        assert_eq!(told.recv_timeout(SOON), Ok(Told::Put(5)));
-        assert_eq!(user.read(), Held::Text("từ xa".into()));
-    }
-
-    #[test]
-    fn watching_tells_new_copies_but_neither_old_ones_nor_its_own_nor_passwords() {
-        let (clipboard, mut user, told) = start();
-        user.write("before");
-        clipboard.watch(true);
-        assert!(told.recv_timeout(A_WHILE).is_err(), "what was there already");
-        user.write("after");
-        assert_eq!(told.recv_timeout(SOON), Ok(Told::Text("after".into())));
-        clipboard.put("from the other side".into());
-        assert_eq!(told.recv_timeout(SOON), Ok(Told::Put(19)));
-        assert!(told.recv_timeout(A_WHILE).is_err(), "an echo");
-        user.write("hunter2");
-        mark_concealed(&user);
-        assert!(told.recv_timeout(A_WHILE).is_err(), "a password");
-        clipboard.watch(false);
-        user.write("later");
-        assert!(told.recv_timeout(A_WHILE).is_err(), "no longer watching");
-    }
-
-    #[test]
-    fn the_thread_ends_with_its_handle() {
-        let (clipboard, _user, told) = start();
-        clipboard.watch(true);
-        drop(clipboard);
-        assert_eq!(told.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected));
-    }
-}
+mod tests;

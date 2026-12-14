@@ -1,68 +1,123 @@
 //! The decoder thread: feeds the video sink in the order the receiving
-//! threads hand frames over, and tells the host what became of them.
+//! threads hand pictures over, and tells the host what became of them. It
+//! outlives the connections, and what it says about a picture goes to the host
+//! that sent it or to nobody: the next host numbers its frames from 0 as well.
+
+mod queue;
 
 use super::Link;
 use crate::display::{FrameSink, ShowError};
 use macremote_proto::Message;
-use std::sync::mpsc::Receiver;
+use queue::Next;
+pub(super) use queue::{Config, DecodeQueue, Picture};
 use std::time::{Duration, Instant};
 
 const KEYFRAME_REQUEST_GAP: Duration = Duration::from_millis(500);
-
-/// Work for the decoder thread.
-pub(super) enum Decode {
-    Config {
-        width: u32,
-        height: u32,
-        parameter_sets: Vec<Vec<u8>>,
-    },
-    Frame {
-        capture_us: u64,
-        keyframe: bool,
-        data: Vec<u8>,
-        /// The frame's number, when the host wants to hear that it was decoded.
-        confirm: Option<u32>,
-    },
-}
+/// Longer when the decoder is only behind: a key frame is work for it too.
+const SKIP_REQUEST_GAP: Duration = Duration::from_secs(2);
 
 impl Link {
     /// Without a `sink` the video is received and measured but not shown.
-    pub(super) fn decode_forever(&self, mut sink: Option<Box<dyn FrameSink>>, work: Receiver<Decode>) {
+    pub(super) fn decode_forever(&self, mut sink: Option<Box<dyn FrameSink>>) {
         let mut last_request: Option<Instant> = None;
-        for item in work {
-            let failed = match (item, sink.as_mut()) {
-                (Decode::Config { width, height, parameter_sets }, sink) => {
-                    let configured = sink.is_none_or(|sink| sink.configure(&parameter_sets).is_ok());
-                    if configured {
-                        self.live.lock().unwrap().size = Some((width, height));
+        loop {
+            let Next { host, picture, skipped, behind } = self.decoding.next();
+            if host.strong_count() == 0 {
+                continue;
+            }
+            let Picture { config, capture_us, keyframe, data, confirm, .. } = picture;
+            let configured = match (&config, &mut sink) {
+                (Some(config), Some(sink)) => sink.configure(&config.parameter_sets).is_ok(),
+                _ => true,
+            };
+            let shown = sink.as_mut().map_or(Ok(()), |sink| sink.show(&data, capture_us));
+            // Only now: holding on to it while the sink works would hold up
+            // the end of the connection.
+            let Some(host) = host.upgrade() else { continue };
+            let mut live = self.live.lock().unwrap();
+            if let Some(config) = config.filter(|_| configured) {
+                live.size = Some((config.width, config.height));
+            }
+            if skipped > 0 {
+                live.tracker.on_losses(skipped, 0);
+            }
+            let failed = match shown {
+                Ok(()) => {
+                    live.decoded += 1;
+                    // Only now may the host build a recovery frame on this one.
+                    if let Some(frame) = confirm {
+                        host.send(&Message::Confirm { frame });
                     }
-                    !configured
+                    false
                 }
-                (Decode::Frame { capture_us, keyframe, data, confirm }, sink) => {
-                    match sink.map_or(Ok(()), |sink| sink.show(&data, capture_us)) {
-                        Ok(()) => {
-                            self.live.lock().unwrap().decoded += 1;
-                            // Only now may the host build a recovery frame on this one.
-                            if let Some(frame) = confirm {
-                                self.send(&Message::Confirm { frame });
-                            }
-                            false
-                        }
-                        // A frame from before the first configuration; the host
-                        // sends a configuration with every keyframe.
-                        Err(ShowError::NoFormat) => !keyframe,
-                        Err(error) => {
-                            eprintln!("frame captured at {capture_us} us could not be decoded: {error:?}");
-                            self.live.lock().unwrap().undecodable += 1;
-                            true
-                        }
-                    }
+                // A frame from before the first configuration; the host
+                // sends a configuration with every keyframe.
+                Err(ShowError::NoFormat) => !keyframe || !configured,
+                Err(error) => {
+                    eprintln!("frame captured at {capture_us} us could not be decoded: {error:?}");
+                    live.undecodable += 1;
+                    true
                 }
             };
-            if failed && last_request.is_none_or(|t| t.elapsed() >= KEYFRAME_REQUEST_GAP) {
+            drop(live);
+            let gap = if failed { KEYFRAME_REQUEST_GAP } else { SKIP_REQUEST_GAP };
+            if (failed || behind) && last_request.is_none_or(|t| t.elapsed() >= gap) {
                 last_request = Some(Instant::now());
-                self.send(&Message::RequestKeyframe);
+                host.send(&Message::RequestKeyframe);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::connect;
+    use super::*;
+    use macremote_proto::PROTOCOL_VERSION;
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    /// Says when it is given a picture and takes as long as it is told to.
+    struct SlowSink {
+        given: Sender<u64>,
+        go_on: Receiver<()>,
+    }
+
+    impl FrameSink for SlowSink {
+        fn configure(&mut self, _: &[Vec<u8>]) -> Result<(), ShowError> {
+            Ok(())
+        }
+        fn show(&mut self, _: &[u8], capture_us: u64) -> Result<(), ShowError> {
+            self.given.send(capture_us).unwrap();
+            self.go_on.recv().unwrap();
+            Ok(())
+        }
+    }
+
+    fn picture(number: u32) -> Picture {
+        let config = Some(Config { width: number, height: 1, parameter_sets: vec![] });
+        let (capture_us, confirm) = (number as u64, Some(number));
+        Picture { config, capture_us, keyframe: true, restarts: true, data: vec![], confirm }
+    }
+
+    #[test]
+    fn what_one_host_sent_is_neither_shown_nor_confirmed_to_the_next() {
+        let link = Link::new();
+        let ((given, shown), (go, go_on)) = (mpsc::channel(), mpsc::channel());
+        let decoder = link.clone();
+        std::thread::spawn(move || decoder.decode_forever(Some(Box::new(SlowSink { given, go_on }))));
+
+        let _first = connect(&link, PROTOCOL_VERSION);
+        link.decoding.push(picture(7));
+        link.decoding.push(picture(8));
+        assert_eq!(shown.recv(), Ok(7));
+        // The next host is there before the decoder is done with the picture.
+        let second = connect(&link, PROTOCOL_VERSION);
+        link.decoding.push(picture(1));
+        go.send(()).unwrap();
+        assert_eq!(shown.recv(), Ok(1), "the eighth went with its connection");
+        go.send(()).unwrap();
+        assert_eq!(second.next_message(), Message::Confirm { frame: 1 });
+        let live = link.live.lock().unwrap();
+        assert_eq!((live.size, live.decoded), (Some((1, 1)), 1));
     }
 }

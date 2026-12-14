@@ -3,8 +3,9 @@
 //! stream and opens the path again when it drops;
 //! while connected two more threads take the video off the datagrams (see
 //! `receive`) and off the per-frame streams (see `frames`), whichever the
-//! host uses, and another writes what the others want sent, so that none of
-//! them ever waits for the network. The decoder thread feeds the video sink
+//! host uses, one takes in the host's clipboard, and another writes what the
+//! others want sent, so that none of them ever waits for the network (the
+//! clipboard's text apart, see `outbox`). The decoder thread feeds the video sink
 //! (see `decode`); the ticker sends feedback and refreshes the status text
 //! (see `live`).
 
@@ -12,6 +13,7 @@ mod clipboard;
 mod decode;
 mod frames;
 mod live;
+mod outbox;
 mod receive;
 mod route;
 mod signin;
@@ -20,14 +22,15 @@ mod target;
 pub use route::{check_peer, Route, DEFAULT_REMOTE_COMMAND};
 
 use crate::display::FrameSink;
-use decode::Decode;
+use decode::DecodeQueue;
 use live::{Live, FEEDBACK_EVERY};
 use macremote_proto::{MaxRes, Message};
 use macremote_transport::{Connection, Handle, Writer};
+use outbox::Outbox;
 use signin::SignIn;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use target::{Target, Wanted};
@@ -49,9 +52,8 @@ pub trait Ui: Send + Sync {
 
 pub struct Link {
     target: Arc<Target>,
-    /// Encoded messages for the connection's writer thread; `None` while
-    /// not connected.
-    outbox: Mutex<Option<Sender<Vec<u8>>>>,
+    /// `None` while not connected.
+    outbox: Mutex<Option<Arc<Outbox>>>,
     handle: Mutex<Option<Handle>>,
     /// Sent again after every reconnect.
     max_resolution: Mutex<(MaxRes, u16, u16)>,
@@ -59,6 +61,7 @@ pub struct Link {
     /// The connection's video came on the stream or on streams of its own,
     /// so the datagram thread has nothing to ask the host for.
     video_elsewhere: AtomicBool,
+    decoding: DecodeQueue,
     clipboard: clipboard::Shared,
 }
 
@@ -71,15 +74,15 @@ impl Link {
             max_resolution: Mutex::new((MaxRes::Auto, 0, 0)),
             live: Mutex::default(),
             video_elsewhere: AtomicBool::new(false),
+            decoding: DecodeQueue::default(),
             clipboard: Default::default(),
         })
     }
 
-    /// Queues one message if connected and returns at once. A failed write
-    /// is left for the reader thread to notice.
+    /// Queues one message if connected and returns at once.
     pub fn send(&self, message: &Message) {
         if let Some(outbox) = self.outbox.lock().unwrap().as_ref() {
-            let _ = outbox.send(message.encode());
+            outbox.send(message);
         }
     }
 
@@ -90,22 +93,34 @@ impl Link {
 
     /// Connects to `route`, leaving the host it was connected to. With
     /// `retry` a failed first attempt is tried again like a lost connection;
-    /// without, it is reported with `Ui::failed` and given up.
+    /// without, it is reported with `Ui::failed` and given up. Returns at once.
     pub fn connect(&self, route: Route, retry: bool) {
         self.target.set(Some(route), retry);
-        self.close();
+        self.hang_up();
     }
 
-    /// Leaves the host and stays unconnected.
+    /// Leaves the host and stays unconnected. Returns at once.
     pub fn disconnect(&self) {
         self.target.set(None, false);
-        self.close();
+        self.hang_up();
+    }
+
+    /// Nothing goes to the host or comes from it any more. Returns at once;
+    /// the reader thread then ends what is left of the connection.
+    fn hang_up(&self) {
+        *self.outbox.lock().unwrap() = None;
+        if let Some(handle) = self.handle.lock().unwrap().as_ref() {
+            handle.hang_up();
+        }
     }
 
     /// Tells the host this viewer is leaving, so it need not wait for a
-    /// timeout to end the session. Call before the process exits.
+    /// timeout to end the session. Waits a moment for that to be sent: call
+    /// before the process exits.
     pub fn close(&self) {
-        if let Some(handle) = self.handle.lock().unwrap().take() {
+        // Two statements, so that the lock is not held during the wait.
+        let handle = self.handle.lock().unwrap().take();
+        if let Some(handle) = handle {
             handle.close();
         }
     }
@@ -121,16 +136,15 @@ impl Link {
     /// Without a `sink` the video is received and measured but not shown.
     pub fn start(self: &Arc<Self>, sink: Option<Box<dyn FrameSink>>, ui: Arc<dyn Ui>) {
         self.start_clipboard();
-        let (to_decoder, work) = mpsc::channel();
         let link = self.clone();
         std::thread::Builder::new()
             .name("decoder".into())
-            .spawn(move || link.decode_forever(sink, work))
+            .spawn(move || link.decode_forever(sink))
             .expect("spawn decoder thread");
         let (link, reader_ui) = (self.clone(), ui.clone());
         std::thread::Builder::new()
             .name("reader".into())
-            .spawn(move || link.read_forever(to_decoder, reader_ui))
+            .spawn(move || link.read_forever(reader_ui))
             .expect("spawn reader thread");
         let link = self.clone();
         std::thread::Builder::new()
@@ -142,7 +156,7 @@ impl Link {
             .expect("spawn ticker thread");
     }
 
-    fn read_forever(&self, to_decoder: Sender<Decode>, ui: Arc<dyn Ui>) {
+    fn read_forever(&self, ui: Arc<dyn Ui>) {
         let epoch = Instant::now();
         loop {
             let Wanted { route, generation, retry } = self.target.wait();
@@ -155,7 +169,7 @@ impl Link {
                     Ok(connection) if !self.target.holds(generation) => connection.handle.close(),
                     Ok(connection) => {
                         reached = true;
-                        self.serve(connection, &to_decoder, &*ui, epoch);
+                        self.serve(connection, generation, &*ui, epoch);
                         ui.connected(false);
                         let lost = self.target.holds(generation);
                         ui.status(if lost { "Connection lost" } else { "Not connected" }.to_string());
@@ -177,25 +191,34 @@ impl Link {
     }
 
     /// Runs the threads of one connection until it ends.
-    fn serve(&self, connection: Connection, to_decoder: &Sender<Decode>, ui: &dyn Ui, epoch: Instant) {
-        let Connection { reader, writer, datagrams, frames, handle } = connection;
-        let (outbox, outgoing) = mpsc::channel();
+    fn serve(&self, connection: Connection, generation: u64, ui: &dyn Ui, epoch: Instant) {
+        let Connection { reader, writer, datagrams, frames, bulk_reader, bulk_writer, handle } = connection;
+        let (messages, outgoing) = mpsc::channel();
+        let outbox = Outbox::new(messages, bulk_writer);
+        self.decoding.open(&outbox);
         *self.outbox.lock().unwrap() = Some(outbox);
         *self.handle.lock().unwrap() = Some(handle);
+        if !self.target.holds(generation) {
+            // Disconnect or another host, just before there was a handle to
+            // hang up with.
+            self.hang_up();
+        }
         self.video_elsewhere.store(false, Relaxed);
         let (cap, view_width, view_height) = *self.max_resolution.lock().unwrap();
         self.send(&Message::MaxResolution { cap, view_width, view_height });
         std::thread::scope(|scope| {
-            scope.spawn(|| self.read_datagrams(datagrams, to_decoder, epoch));
-            scope.spawn(|| self.read_frames(frames.receive(), to_decoder, epoch));
+            scope.spawn(|| self.read_datagrams(datagrams, epoch));
+            scope.spawn(|| self.read_frames(frames.receive(), epoch));
+            scope.spawn(|| self.read_host_clipboard(bulk_reader));
             scope.spawn(|| write_all(writer, outgoing));
-            self.read_stream(reader, to_decoder, ui, epoch);
+            self.read_stream(reader, ui, epoch);
             // The scope waits for these threads: the writer ends with
-            // its outbox, the video threads with the connection.
+            // its outbox, the others with the connection.
             self.clipboard_disconnected();
             *self.outbox.lock().unwrap() = None;
             self.close();
         });
+        self.decoding.close();
         *self.live.lock().unwrap() = Live::default();
     }
 }
@@ -209,3 +232,6 @@ fn write_all(mut writer: Writer, outgoing: Receiver<Vec<u8>>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

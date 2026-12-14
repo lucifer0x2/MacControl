@@ -1,6 +1,6 @@
 //! One pasteboard: what it holds, and whether somebody else changed it.
 
-use crate::MAX_LEN;
+use macremote_proto::MAX_CLIPBOARD_LEN;
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::sel;
@@ -49,7 +49,7 @@ impl Board {
         }
         // SAFETY: reading a constant.
         match self.inner.stringForType(unsafe { NSPasteboardTypeString }) {
-            Some(text) if text.len() > MAX_LEN => Held::TooLong,
+            Some(text) if text.len() > MAX_CLIPBOARD_LEN => Held::TooLong,
             Some(text) if !text.is_empty() => Held::Text(text.to_string()),
             _ => Held::Nothing,
         }
@@ -70,9 +70,26 @@ impl Board {
         std::mem::replace(&mut self.seen, now) != now
     }
 
-    /// Whether what is there was marked as a password or the like. Nothing
-    /// of that kind leaves this Mac unless the user sends it themself.
-    pub fn concealed(&self) -> bool {
+    /// What somebody copied since the last call, `changed` or `write`, if it
+    /// may leave this Mac without the user sending it themself.
+    pub fn copied(&mut self) -> Option<Held> {
+        self.copied_with(Board::read)
+    }
+
+    /// `read` can take as long as the user takes to answer macOS, and gives
+    /// what is there by then: perhaps a password, copied after the first look
+    /// at the marks. What replaced the rest is left for the next call.
+    fn copied_with(&mut self, read: impl FnOnce(&Board) -> Held) -> Option<Held> {
+        if !self.changed() || self.concealed() {
+            return None;
+        }
+        let held = read(self);
+        let same = self.inner.changeCount() == self.seen && !self.concealed();
+        same.then_some(held)
+    }
+
+    /// Whether what is there was marked as a password or the like.
+    fn concealed(&self) -> bool {
         let Some(types) = self.inner.types() else { return false };
         types.iter().any(|kind| NOT_TO_BE_KEPT.contains(&kind.to_string().as_str()))
     }
@@ -106,9 +123,9 @@ pub(crate) mod tests {
         let text = "Xin chào — 你好 🙂\nsecond line";
         assert!(board.write(text));
         assert_eq!(board.read(), Held::Text(text.to_string()));
-        assert!(board.write(&"a".repeat(MAX_LEN)));
-        assert!(matches!(board.read(), Held::Text(text) if text.len() == MAX_LEN));
-        assert!(board.write(&"a".repeat(MAX_LEN + 1)));
+        assert!(board.write(&"a".repeat(MAX_CLIPBOARD_LEN)));
+        assert!(matches!(board.read(), Held::Text(text) if text.len() == MAX_CLIPBOARD_LEN));
+        assert!(board.write(&"a".repeat(MAX_CLIPBOARD_LEN + 1)));
         assert_eq!(board.read(), Held::TooLong);
     }
 
@@ -121,6 +138,40 @@ pub(crate) mod tests {
         theirs.write("theirs");
         assert!(ours.changed());
         assert!(!ours.changed(), "reported once");
+    }
+
+    #[test]
+    fn what_is_copied_during_a_read_is_looked_at_anew() {
+        let (mut ours, mut theirs) = private();
+        theirs.write("first");
+        let replaced = ours.copied_with(|board| {
+            theirs.write("second");
+            board.read()
+        });
+        assert_eq!(replaced, None);
+        assert_eq!(ours.copied(), Some(Held::Text("second".into())));
+        assert_eq!(ours.copied(), None, "told once");
+    }
+
+    #[test]
+    fn a_password_copied_or_marked_during_a_read_is_not_given_away() {
+        let (mut ours, mut theirs) = private();
+        theirs.write("harmless");
+        let replaced = ours.copied_with(|board| {
+            theirs.write("hunter2");
+            mark_concealed(&theirs);
+            board.read()
+        });
+        assert_eq!(replaced, None);
+        assert_eq!(ours.copied(), None);
+        theirs.write("hunter3");
+        let marked_late = ours.copied_with(|board| {
+            let held = board.read();
+            mark_concealed(&theirs);
+            held
+        });
+        assert_eq!(marked_late, None);
+        assert_eq!(ours.copied(), None);
     }
 
     #[test]

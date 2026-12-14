@@ -97,11 +97,15 @@ fn run(duration_ms: u64, seed: u64, loss: impl Fn(u64) -> f64) -> Outcome {
         }
         // Datagrams reach the viewer. Resent ones can overtake, so pick by time.
         to_viewer.make_contiguous().sort_by_key(|(at, _)| *at);
+        let mut may_act = assembler.waiting();
         while to_viewer.front().is_some_and(|(at, _)| *at <= now) {
+            may_act = true;
             let datagram = to_viewer.pop_front().expect("checked").1;
             assembler.on_fragment(now, &parse(&datagram).expect("a well-formed datagram"));
         }
-        for event in assembler.poll(now) {
+        let events = assembler.poll(now);
+        assert!(may_act || events.is_empty(), "{events:?} at {now} ms although it waited for nothing");
+        for event in events {
             match event {
                 Event::Frame(frame) => {
                     let info = frame.info;

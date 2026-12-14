@@ -1,12 +1,17 @@
 //! Message types. See `codec` for the byte layout.
 
 /// Bumped whenever the byte layout changes; sent in `Hello`.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// The oldest host a viewer still gets along with. It knows nothing of the
 /// clipboard, and takes a message it does not know for a broken connection.
 pub const OLDEST_HOST_VERSION: u16 = 2;
-/// The first version with the clipboard messages.
-pub const CLIPBOARD_SINCE: u16 = 3;
+/// The first version with the clipboard as it is now. Version 3, which was
+/// never released, had the text on the stream with everything else.
+pub const CLIPBOARD_SINCE: u16 = 4;
+
+/// The longest text for a clipboard, in bytes of UTF-8. Longer text is neither
+/// sent nor taken.
+pub const MAX_CLIPBOARD_LEN: usize = 1024 * 1024;
 
 /// Bits of `InputEvent::Pointer::buttons`.
 pub mod buttons {
@@ -172,10 +177,14 @@ pub enum Message {
     WatchClipboard {
         on: bool,
     },
+    /// A `Clipboard` for the host is on its way. That one travels apart from
+    /// the input and may take longer, so a paste after this has to wait for it.
+    ClipboardComing,
+    // Next to the stream, where large data holds nothing else up:
     // host -> viewer
     NoClipboard(NoClipboard),
     // either way
-    /// Text for the other side's clipboard.
+    /// Text for the other side's clipboard, at most `MAX_CLIPBOARD_LEN` long.
     Clipboard {
         text: String,
     },

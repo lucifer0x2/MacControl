@@ -1,17 +1,11 @@
 //! A stream per frame between host and viewer on two loopback sockets.
 
-use super::tests::{host, socket, TOKEN};
+use super::tests::pair;
 use super::*;
 use crate::frames::{FrameEvent, FrameReceiver, Sent};
 use std::collections::BTreeMap;
 
 const WAIT: Duration = Duration::from_secs(10);
-
-fn pair() -> (Connection, Connection) {
-    let (address, fingerprint, hosting) = host(TOKEN);
-    let viewer = dial(socket(), address, fingerprint, TOKEN, Tuning::default()).unwrap();
-    (hosting.join().unwrap().unwrap(), viewer)
-}
 
 fn frame(index: u64, len: usize) -> Vec<u8> {
     (0..len).map(|i| (i as u64 + index) as u8).collect()

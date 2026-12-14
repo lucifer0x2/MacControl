@@ -3,7 +3,7 @@
 mod input;
 pub(crate) mod reader;
 
-use crate::message::{Feedback, MaxRes, Message, NoClipboard};
+use crate::message::{Feedback, MaxRes, Message, NoClipboard, MAX_CLIPBOARD_LEN};
 use input::{decode_input, encode_input};
 use reader::Reader;
 use std::fmt;
@@ -22,6 +22,7 @@ const T_RECOVER: u8 = 21;
 const T_CONFIRM: u8 = 22;
 const T_REQUEST_CLIPBOARD: u8 = 23;
 const T_WATCH_CLIPBOARD: u8 = 24;
+const T_CLIPBOARD_COMING: u8 = 25;
 const T_CLIPBOARD: u8 = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +123,7 @@ impl Message {
             }
             Message::RequestClipboard => out.push(T_REQUEST_CLIPBOARD),
             Message::WatchClipboard { on } => out.extend([T_WATCH_CLIPBOARD, *on as u8]),
+            Message::ClipboardComing => out.push(T_CLIPBOARD_COMING),
             Message::NoClipboard(why) => out.extend([
                 T_NO_CLIPBOARD,
                 match why {
@@ -190,15 +192,21 @@ impl Message {
             T_CONFIRM => Message::Confirm { frame: r.u32()? },
             T_REQUEST_CLIPBOARD => Message::RequestClipboard,
             T_WATCH_CLIPBOARD => Message::WatchClipboard { on: r.flag("watch clipboard")? },
+            T_CLIPBOARD_COMING => Message::ClipboardComing,
             T_NO_CLIPBOARD => Message::NoClipboard(match r.u8()? {
                 0 => NoClipboard::Nothing,
                 1 => NoClipboard::TooLong,
                 2 => NoClipboard::Denied,
                 _ => return Err(DecodeError::BadValue("no clipboard")),
             }),
-            T_CLIPBOARD => Message::Clipboard {
-                text: String::from_utf8(r.rest().to_vec()).map_err(|_| DecodeError::BadValue("clipboard text"))?,
-            },
+            T_CLIPBOARD => {
+                let text = r.rest();
+                if text.len() > MAX_CLIPBOARD_LEN {
+                    return Err(DecodeError::BadValue("clipboard length"));
+                }
+                let text = std::str::from_utf8(text).map_err(|_| DecodeError::BadValue("clipboard text"))?;
+                Message::Clipboard { text: text.to_string() }
+            }
             other => return Err(DecodeError::UnknownType(other)),
         };
         match r.buf.len() {

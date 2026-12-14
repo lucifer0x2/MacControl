@@ -6,9 +6,10 @@
 //! punched socket and supplies encryption, pacing and loss recovery.
 //!
 //! The viewer calls [`offer`], the host [`answer`]; both get a [`Connection`]
-//! whose reader and writer block like a socket's, with unreliable datagrams
-//! and a stream per frame next to them.
+//! whose reader and writer block like a socket's, with unreliable datagrams,
+//! a stream per frame and a way for large data nobody waits for next to them.
 
+mod bulk;
 mod congestion;
 mod conn;
 mod datagram;
@@ -27,6 +28,7 @@ mod signal;
 pub mod ssh;
 mod stun;
 
+pub use bulk::{BulkReader, BulkWriter};
 pub use congestion::Algorithm;
 pub use conn::{Connection, Handle, PathReport, Reader, Writer};
 pub use datagram::Datagrams;
