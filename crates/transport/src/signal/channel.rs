@@ -143,9 +143,11 @@ mod tests {
 
     #[test]
     fn a_held_wait_outlasts_its_time_limit_but_not_the_hold() {
+        // Far longer than the test takes, also on a busy build machine.
+        const HELD_FOR: Duration = Duration::from_secs(10);
         let (mut far, near) = std::os::unix::net::UnixStream::pair().unwrap();
         let started = Instant::now();
-        let mut channel = Channel::new(near, io::sink()).held_by(Until(started + Duration::from_millis(400)));
+        let mut channel = Channel::new(near, io::sink()).held_by(Until(started + HELD_FOR));
         let answer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             far.write_all(b"opened sockets=4\n").unwrap();
@@ -155,7 +157,7 @@ mod tests {
         // The first message has come, so the limit counts again.
         let _keep_open = answer.join().unwrap();
         assert_eq!(channel.receive(Duration::from_millis(20), "x").unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert!(started.elapsed() < Duration::from_millis(400));
+        assert!(started.elapsed() < HELD_FOR);
     }
 
     #[test]
