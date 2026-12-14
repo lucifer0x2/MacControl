@@ -1,0 +1,105 @@
+name: Release
+
+# A release is made when a new version in Cargo.toml reaches main. Not on tags:
+# a cache saved by a run for one tag cannot be read by the next tag's run,
+# while every run on main finds what the last one left.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  build:
+    name: Build
+    runs-on: macos-26
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.versions.outputs.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the versions
+        id: versions
+        run: |
+          source scripts/common.sh
+          echo "app=$VERSION" >>"$GITHUB_OUTPUT"
+          echo "rust=$(rustc --version | cut -d' ' -f2)" >>"$GITHUB_OUTPUT"
+
+      # The compiled dependencies. An existing cache is never written again, so
+      # the key changes with them; the newest older one is the starting point.
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-macos-26-rust-${{ steps.versions.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-macos-26-rust-${{ steps.versions.outputs.rust }}-
+
+      # In the release profile, so that the build below reuses the dependencies.
+      - name: Test
+        run: cargo test --workspace --release --locked
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+
+      - name: Import the signing certificate
+        run: scripts/ci/import-certificate.sh
+        env:
+          SIGNING_CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE }}
+          SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+
+      - name: Build the release
+        run: scripts/build-release.sh
+
+      - name: Remove the signing certificate
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: build/release/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Create the release, unless this version has one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.build.outputs.version }}
+          NOTES: |
+            For Macs with Apple silicon, macOS 14 or later. Unpack the zip and move MacRemote.app to Applications.
+
+            The app is not notarized by Apple, so macOS refuses to open it the first time. Open System Settings > Privacy & Security and choose Open Anyway.
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::$TAG has been released already; nothing to publish."
+            exit 0
+          fi
+          gh release create "$TAG" release/* --target "$GITHUB_SHA" --title "MacRemote $TAG" \
+            --notes "$NOTES" --generate-notes

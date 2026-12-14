@@ -117,7 +117,14 @@ impl Assembler {
         self.pending.entry(info.number).or_insert_with(|| Partial::unknown(now_ms)).add(now_ms, fragment);
     }
 
-    /// What to do now. Call after every fragment and every few milliseconds.
+    /// Whether time alone can give `poll` something to do. While it cannot,
+    /// `poll` need not be called before the next fragment.
+    pub fn waiting(&self) -> bool {
+        !self.intact || !self.pending.is_empty()
+    }
+
+    /// What to do now. Call after every fragment and, while `waiting`, every
+    /// few milliseconds.
     pub fn poll(&mut self, now_ms: u64) -> Vec<Event> {
         let mut events = Vec::new();
         self.recover_clock_ms.get_or_insert(now_ms);

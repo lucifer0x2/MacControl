@@ -1,13 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/transport", "crates/host", "crates/viewer"]
+members = ["crates/proto", "crates/transport", "crates/clipboard", "crates/host", "crates/viewer"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+macremote-clipboard = { path = "crates/clipboard" }
 macremote-proto = { path = "crates/proto" }
 macremote-transport = { path = "crates/transport" }
 libc = "0.2"

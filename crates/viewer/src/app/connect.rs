@@ -1,6 +1,8 @@
 //! What the window shows while it is not connected: a field for the host's
-//! address, with the hosts used before, and why the last attempt failed.
+//! address, with the hosts used before, and why the last attempt failed;
+//! below it the switch for controlling this Mac (see `host_switch`).
 
+use super::host_switch::{self, HostSwitch};
 use super::Delegate;
 use objc2::rc::Retained;
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
@@ -10,14 +12,18 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
-const PANEL: NSSize = NSSize { width: 420.0, height: 200.0 };
+const CONNECT_HEIGHT: f64 = 200.0;
+/// Room between the part about other Macs and the one about this Mac.
+const GAP: f64 = 20.0;
+const PANEL: NSSize = NSSize { width: 420.0, height: CONNECT_HEIGHT + GAP + host_switch::HEIGHT };
 const BUTTON_WIDTH: f64 = 110.0;
-const HINT: &str = "The host Mac needs remote control turned on (macremote-host on) and must accept \
-                    this Mac's ssh key: the viewer runs ssh without asking for a password.";
+const HINT: &str = "The other Mac has to allow being controlled, with the switch below in its own MacRemote, \
+                    and has to accept this Mac's ssh key: no password is asked for.";
 
 pub(super) struct ConnectForm {
     pub view: Retained<NSView>,
     pub field: Retained<NSComboBox>,
+    pub host: HostSwitch,
     error: Retained<NSTextField>,
 }
 
@@ -41,7 +47,9 @@ impl ConnectForm {
                 | NSAutoresizingMaskOptions::ViewMaxYMargin,
         );
         view.addSubview(&panel);
-        let at = |x: f64, y: f64, width: f64, height: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+        let at = |x: f64, y: f64, width: f64, height: f64| {
+            NSRect::new(NSPoint::new(x, y + GAP + host_switch::HEIGHT), NSSize::new(width, height))
+        };
 
         let title = NSTextField::labelWithString(ns_string!("Connect to a Mac"), mtm);
         title.setFont(Some(&NSFont::boldSystemFontOfSize(17.0)));
@@ -80,7 +88,8 @@ impl ConnectForm {
         hint.setFrame(at(0.0, 0.0, PANEL.width, 56.0));
         panel.addSubview(&hint);
 
-        let form = ConnectForm { view, field, error };
+        let host = HostSwitch::new(mtm, delegate, &panel, PANEL.width);
+        let form = ConnectForm { view, field, host, error };
         form.set_recent(recent);
         if let Some(last) = recent.first() {
             form.field.setStringValue(&NSString::from_str(last));

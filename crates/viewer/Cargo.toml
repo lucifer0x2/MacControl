@@ -3,9 +3,11 @@ name = "macremote-viewer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "MacRemote viewer: shows the host's screen and sends input"
 
 [dependencies]
+macremote-clipboard.workspace = true
 macremote-proto.workspace = true
 macremote-transport.workspace = true
 objc2.workspace = true

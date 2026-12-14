@@ -46,6 +46,7 @@ pub(super) fn asked(events: &[Event]) -> Vec<Event> {
 #[test]
 fn frames_that_arrive_whole_come_out_in_order_and_nothing_is_asked() {
     let mut a = Assembler::new(timing());
+    assert!(a.waiting(), "for the first frame, which it may have to ask for");
     feed(&mut a, 0, &cut(0, KEY, 0, 3));
     feed(&mut a, 1, &cut(1, DELTA, 0, 1));
     feed(&mut a, 2, &cut(2, DELTA, 0, 2));
@@ -55,6 +56,7 @@ fn frames_that_arrive_whole_come_out_in_order_and_nothing_is_asked() {
     let Event::Frame(first) = &events[0] else { panic!() };
     assert_eq!((first.body.clone(), first.repaired), (body(0, 3), false));
     assert_eq!(a.take_counts(), (0, 0));
+    assert!(!a.waiting());
     assert!(a.poll(500).is_empty(), "a quiet, intact stream needs nothing");
 }
 

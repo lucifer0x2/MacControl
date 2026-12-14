@@ -109,3 +109,27 @@ fn a_stream_without_a_header_is_judged_by_the_frames_after_it_or_by_its_age() {
     assert!(s.poll(248).is_empty());
     assert_eq!(asked(&s.poll(249)), [4]);
 }
+
+#[test]
+fn it_waits_as_long_as_time_alone_can_make_it_ask() {
+    let mut s = running();
+    assert!(!s.waiting());
+    // Two frames come 400 ms late. After the first it asks, after the second
+    // it is too early to ask again, so it has to look at the clock.
+    whole(&mut s, 466, 2, &wire(2, DELTA, 0));
+    assert_eq!(asked(&s.poll(466)), [3]);
+    assert!(!s.waiting());
+    whole(&mut s, 470, 3, &wire(3, DELTA, 0));
+    assert_eq!(shown(&s.poll(470)), [3]);
+    assert!(s.waiting());
+    assert_eq!(s.poll(666), [Step::Recover { from: 4 }]);
+    assert!(!s.waiting());
+    // The same while a frame is on its way, and once its chain is broken.
+    s.on_stream(670, 4);
+    assert!(s.waiting());
+    s.on_reset(4);
+    assert!(s.poll(670).is_empty());
+    assert!(s.waiting());
+    assert_eq!(s.poll(900), [Step::Recover { from: 4 }]);
+    assert!(s.waiting(), "until the answer is there");
+}

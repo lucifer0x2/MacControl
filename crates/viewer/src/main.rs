@@ -6,6 +6,7 @@ mod input;
 mod net;
 mod recent;
 mod stats;
+mod this_mac;
 
 use display::DecodeCheck;
 use macremote_proto::{InputEvent, Message};

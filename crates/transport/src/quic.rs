@@ -2,9 +2,11 @@
 //!
 //! The host is the QUIC server and the viewer the client, whichever of them
 //! held the many sockets during the punch. The connection carries one
-//! two-way stream, whose first bytes are the viewer's token, datagrams, and
-//! one-way streams from the host to the viewer (see `frames`).
+//! two-way stream, whose first bytes are the viewer's token, datagrams,
+//! one-way streams from the host to the viewer (see `frames`), and short-lived
+//! two-way streams for large data (see `bulk`).
 
+use crate::bulk;
 use crate::congestion::{self, Algorithm};
 use crate::conn::Connection;
 use crate::pacer::PacedSocket;
@@ -68,7 +70,7 @@ fn transport(tuning: Tuning, pacing_bps: &Arc<AtomicU64>, incoming_streams: u32)
         .send_window(tuning.send_window_bytes)
         .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER_BYTES)
         .datagram_receive_buffer_size(Some(DATAGRAM_RECEIVE_BUFFER_BYTES))
-        .max_concurrent_bidi_streams(VarInt::from_u32(1))
+        .max_concurrent_bidi_streams(VarInt::from_u32(1 + bulk::STREAMS))
         .max_concurrent_uni_streams(VarInt::from_u32(incoming_streams))
         .congestion_controller_factory(congestion::factory(
             tuning.algorithm,
@@ -185,6 +187,8 @@ fn grow_receive_buffer(socket: &UdpSocket) {
     }
 }
 
+#[cfg(test)]
+mod bulk_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]

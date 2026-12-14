@@ -34,7 +34,8 @@ to the bundle identifier and the signing certificate.
 | Lint and format | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check` |
 | Python tunnel tests | `cd tools && /usr/bin/python3 -m unittest tests.test_tunnel` |
 | Run the viewer | `scripts/run-viewer.sh` |
-| Bundle and sign the host | `scripts/bundle-host.sh` |
+| Bundle and sign the host; the whole app | `scripts/bundle-host.sh`; `scripts/bundle-viewer.sh` |
+| Build a release | `scripts/build-release.sh`, see `docs/releasing.md` |
 | Deploy the host / read its log | `scripts/deploy-host.sh`, `scripts/host-log.sh -f` |
 | Measure on the real path | `scripts/pathtest.sh`, `scripts/measure-video.sh LABEL` |
 
@@ -52,20 +53,25 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 ## Repository hygiene
 
 - English for committed content.
+- The project is licensed `MIT OR Apache-2.0`. New dependencies must be permissive (MIT, Apache-2.0,
+  BSD, ISC, Zlib or the like); no GPL, LGPL or code copied from elsewhere without its notice.
 - No secrets, credentials, personal data, real IP addresses, machine names, user names or home
   paths in tracked files. Use `user@host`, `~` and the documentation ranges (192.0.2.0/24,
   198.51.100.0/24, 203.0.113.0/24). Machine notes go in untracked `CLAUDE.local.md`.
 - Measurement output holds public addresses: keep it in ignored `results/` or `build/`, and put only
   the conclusions and the command to repeat it in tracked docs.
+- Try the clipboard with `MACREMOTE_PASTEBOARD=<name>`, which replaces the user's own.
 - Tests use synthetic fixtures and temporary directories; never touch real user data or services you
   did not start.
 
 ## Architecture
 
 - `crates/proto`: messages, framing, frame assembly; pure logic, no macOS code.
+- `crates/clipboard`: the Mac's clipboard for both sides. Text only; its content is never logged.
 - `crates/transport`: STUN, punch, signalling, QUIC, pacing. `crates/host`: capture, encode, input.
-  `crates/viewer`: window, decode, input. Host and viewer depend on proto and transport, never on
-  each other.
+  `crates/viewer`: window, decode, input. Host and viewer depend on proto, clipboard and transport,
+  never on each other: the viewer runs the host's command line (`this_mac.rs`). Clipboard takes its
+  size limit from proto.
 - `tools/natprobe` is the Python reference for raw-path experiments; no Rust code or script in
   `scripts/` depends on it.
 - Survey responsibilities and public interfaces before changing a feature; keep modules focused with
@@ -89,16 +95,21 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 - M1 (logged-in, locked Mac; HEVC; adaptive resolution) was accepted by the user on 2026-12-03.
 - The Rust transport (M2a) is in use. Video as datagrams (M2b) and a stream per frame (M2c) are
   built and off by default; M2c is recommended as the default, the decision is open.
-- The host is turned on and off with `macremote-host on|off|status`; the viewer asks for the address.
+- The host is turned on and off with `macremote-host on|off|status` or the switch in the viewer's form.
+- Clipboard: send, get, automatic (off by default). Protocol 4: a viewer still talks to older hosts,
+  without the clipboard, but an older viewer refuses a new host, so update both Macs.
+- `.github/workflows/release.yml` is written and its steps were run locally; never run on GitHub yet.
 - Fixed on 2026-12-14: a Tailscale sign-in check opens the browser and is waited for; the host
   survives its main display being replaced ("Tailscale sign-in and sleeping displays" in the plan).
-- Not started: login window (M3); lid closed, audio, clipboard, several displays (M4).
+- Not started: login window (M3); lid closed, audio, several displays (M4).
 
 ## References
 
 | Path | Read when |
 | --- | --- |
+| `README.md` | For what the project is and is not; keep its table true when a feature changes. |
 | `PLAN.md` | Before any implementation. |
 | `docs/screenshare-plan.md` | For the design, measurements and what was not verified, by section. |
+| `docs/releasing.md` | Before changing the workflow, the packaging or the version. |
 | `docs/agents/LOG.md` | At session start (open entries) and at every log write. |
 | `docs/REJECTED-APPROACHES.md` | Before adding a dependency or major design. |

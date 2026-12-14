@@ -21,6 +21,13 @@ pub(super) fn host(token: Token) -> (SocketAddr, Fingerprint, JoinHandle<io::Res
     (address, fingerprint, thread)
 }
 
+/// Both ends of a connection, the host's first.
+pub(super) fn pair() -> (Connection, Connection) {
+    let (address, fingerprint, hosting) = host(TOKEN);
+    let viewer = dial(socket(), address, fingerprint, TOKEN, Tuning::default()).unwrap();
+    (hosting.join().unwrap().unwrap(), viewer)
+}
+
 #[test]
 fn bytes_flow_both_ways_and_close_ends_the_other_side() {
     let (address, fingerprint, hosting) = host(TOKEN);

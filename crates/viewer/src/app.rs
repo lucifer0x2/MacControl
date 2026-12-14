@@ -1,17 +1,19 @@
-//! The application: one window with, in its title bar, the maximum-resolution
-//! pop-up and the status text. It shows a form for the host's address until
+//! The application: one window with, in its title bar, the status text, the
+//! clipboard button and the maximum-resolution pop-up. It shows a form for the host's address until
 //! a host is chosen, and the video from then on (see `ui`).
 
 mod chrome;
+mod clipboard_menu;
 mod connect;
+mod host_switch;
+mod proxy;
 mod ui;
 
 use crate::display::VideoSink;
 use crate::input::VideoView;
-use crate::net::{self, Link, Route};
+use crate::net::{Link, Route};
 use crate::recent;
 use connect::ConnectForm;
-use dispatch2::{DispatchQueue, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -20,7 +22,8 @@ use objc2_app_kit::{
     NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_av_foundation::{AVLayerVideoGravityResizeAspect, AVSampleBufferDisplayLayer};
-use objc2_foundation::{ns_string, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{ns_string, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use proxy::UiProxy;
 use std::cell::OnceCell;
 use std::sync::Arc;
 use ui::Ui;
@@ -70,6 +73,14 @@ define_class!(
             }
         }
 
+        /// The user may come back from System Settings or a terminal.
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _notification: &NSNotification) {
+            if let Some(ui) = self.ivars().ui.get().filter(|ui| ui.form.view.window().is_some()) {
+                ui.refresh_host_switch();
+            }
+        }
+
         #[unsafe(method(windowDidEndLiveResize:))]
         fn window_did_end_live_resize(&self, _notification: &NSNotification) {
             if let Some(ui) = self.ivars().ui.get() {
@@ -98,48 +109,42 @@ define_class!(
         fn max_resolution_changed(&self, _sender: Option<&AnyObject>) {
             if let Some(ui) = self.ivars().ui.get() {
                 ui.report_max_resolution();
-                // Keys go to the host again, not to the pop-up.
-                if ui.view.window().is_some() {
-                    ui.window.makeFirstResponder(Some(&ui.view));
-                }
+                ui.give_keys_back();
+            }
+        }
+
+        #[unsafe(method(sendClipboard:))]
+        fn send_clipboard(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.link.send_clipboard();
+                ui.give_keys_back();
+            }
+        }
+
+        #[unsafe(method(fetchClipboard:))]
+        fn fetch_clipboard(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.link.fetch_clipboard();
+                ui.give_keys_back();
+            }
+        }
+
+        #[unsafe(method(clipboardSyncSwitched:))]
+        fn clipboard_sync_switched(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.switch_clipboard_sync();
+                ui.give_keys_back();
+            }
+        }
+
+        #[unsafe(method(hostSwitched:))]
+        fn host_switched(&self, _sender: Option<&AnyObject>) {
+            if let Some(ui) = self.ivars().ui.get() {
+                ui.switch_host();
             }
         }
     }
 );
-
-/// Forwards notifications from the network threads to the main thread.
-struct UiProxy(Arc<MainThreadBound<Retained<Delegate>>>);
-
-impl UiProxy {
-    fn on_main(&self, work: impl FnOnce(&Ui) + Send + 'static) {
-        let delegate = self.0.clone();
-        DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
-            if let Some(ui) = delegate.get(mtm).ivars().ui.get() {
-                work(ui);
-            }
-        });
-    }
-}
-
-impl net::Ui for UiProxy {
-    fn hello(&self, width: u32, height: u32) {
-        self.on_main(move |ui| ui.fit_window(width, height));
-    }
-    fn status(&self, text: String) {
-        self.on_main(move |ui| ui.status.setStringValue(&NSString::from_str(&text)));
-    }
-    fn connected(&self, connected: bool) {
-        self.on_main(move |ui| ui.on_connected(connected));
-    }
-    fn failed(&self, error: String) {
-        self.on_main(move |ui| ui.show_form(Some(&error)));
-    }
-    fn sign_in(&self, url: &str) {
-        let url = url.to_string();
-        self.on_main(move |ui| ui.open_in_browser(&url));
-    }
-}
 
 pub fn run(start: Start) {
     let mtm = MainThreadMarker::new().expect("must start on the main thread");
@@ -166,7 +171,7 @@ pub fn run(start: Start) {
     };
     window.setTitle(ns_string!("MacRemote"));
     window.setBackgroundColor(Some(&NSColor::blackColor()));
-    window.setContentMinSize(NSSize::new(480.0, 312.0));
+    window.setContentMinSize(NSSize::new(480.0, 376.0));
 
     // SAFETY: plain object creation and property setters.
     let layer = unsafe {
@@ -187,13 +192,14 @@ pub fn run(start: Start) {
         unsafe { msg_send![super(this), init] }
     };
     app.setMainMenu(Some(&chrome::main_menu(mtm, &delegate)));
-    let (bar, status, popup) = chrome::top_bar(mtm, &delegate);
+    let chrome::TopBar { bar, status, popup, clipboard } = chrome::top_bar(mtm, &delegate);
     window.addTitlebarAccessoryViewController(&bar);
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
     let form = ConnectForm::new(mtm, &delegate, &recent::load());
     let Start { peer, remote_command, keep_cursor } = start;
+    let proxy = UiProxy::new(delegate.clone(), mtm);
     let ui = Ui {
         window: window.clone(),
         view,
@@ -201,15 +207,17 @@ pub fn run(start: Start) {
         form,
         status,
         popup,
+        clipboard,
         link: link.clone(),
         remote_command,
         keep_cursor,
         peer: Default::default(),
+        host_busy: Default::default(),
+        proxy: proxy.clone(),
     };
     if delegate.ivars().ui.set(ui).is_err() {
         unreachable!("the user interface is set once");
     }
-    let proxy = UiProxy(Arc::new(MainThreadBound::new(delegate.clone(), mtm)));
     link.start(Some(Box::new(VideoSink::new(&layer))), Arc::new(proxy));
     let ui = delegate.ivars().ui.get().expect("just set");
     match peer {

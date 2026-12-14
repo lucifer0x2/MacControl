@@ -3,20 +3,14 @@
 //! frames in order for the decoder and asks the host to skip ahead when the
 //! picture falls behind (see `Sequencer`).
 
-use super::decode::Decode;
-use super::receive::{TRACE_STALL_AFTER_MS, TRACE_VARIABLE};
+use super::receive::{POLL_EVERY, ROUND_TRIP_EVERY, TRACE_STALL_AFTER_MS, TRACE_VARIABLE};
 use super::Link;
 use macremote_proto::video::{Sequencer, Step, Timing};
 use macremote_proto::Message;
 use macremote_transport::{FrameEvent, FrameReceiver};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-/// How often the sequencer looks at its clocks when nothing arrives.
-const POLL_EVERY: Duration = Duration::from_millis(5);
-/// How often the sequencer is told the path's round-trip time.
-const ROUND_TRIP_EVERY: Duration = Duration::from_millis(250);
 /// Events taken in before the sequencer is asked what to do: after an outage
 /// many arrive at once, and it decides better knowing all of them.
 const MAX_EVENTS_PER_ROUND: usize = 256;
@@ -28,7 +22,7 @@ const PAUSE_MS: u64 = 100;
 
 impl Link {
     /// Hands frames to the decoder until the connection ends.
-    pub(super) fn read_frames(&self, receiver: FrameReceiver, to_decoder: &Sender<Decode>, epoch: Instant) {
+    pub(super) fn read_frames(&self, receiver: FrameReceiver, epoch: Instant) {
         let mut sequencer = Sequencer::new(Timing::default());
         let behind_ms = std::env::var(BEHIND_VARIABLE).ok().and_then(|value| value.parse::<u64>().ok());
         let trace = std::env::var_os(TRACE_VARIABLE).is_some();
@@ -43,7 +37,7 @@ impl Link {
                     sequencer.set_timing(Timing { behind_ms: behind_ms.unwrap_or(timing.behind_ms), ..timing });
                 }
             }
-            let mut wait = POLL_EVERY;
+            let mut wait = if sequencer.waiting() { POLL_EVERY } else { ROUND_TRIP_EVERY };
             for _ in 0..MAX_EVENTS_PER_ROUND {
                 match receiver.next(wait) {
                     Ok(Some(FrameEvent::Opened { stream })) => {
@@ -67,9 +61,7 @@ impl Link {
                             eprintln!("{now_ms} ms: frame {number} {kind:?} after {} ms", now_ms - last_frame_ms);
                         }
                         last_frame_ms = now_ms;
-                        if self.pass_on(frame, to_decoder, epoch).is_none() {
-                            return;
-                        }
+                        self.pass_on(frame, epoch);
                     }
                     Step::Stop { stream } => receiver.stop(stream),
                     Step::Recover { from } => {

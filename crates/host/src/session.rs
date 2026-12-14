@@ -1,6 +1,8 @@
 //! One viewer connection: capture -> encoder -> send queue -> transport, with the
 //! adaptation loop deciding bitrate, size and frame rate.
 
+mod clipboard;
+mod coming;
 mod io;
 mod outgoing;
 mod picture;

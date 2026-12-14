@@ -43,6 +43,11 @@ pub fn running_pid() -> Option<u32> {
     pid_in(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// Whether this process is the agent that launchd runs.
+pub fn is_this_process() -> bool {
+    std::env::var("XPC_SERVICE_NAME").is_ok_and(|name| name == LABEL)
+}
+
 /// Whether `program` sits inside an app bundle, where the Screen Recording and
 /// Accessibility grants attach to the bundle's signature.
 pub fn in_app_bundle(program: &Path) -> bool {

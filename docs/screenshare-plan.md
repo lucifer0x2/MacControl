@@ -184,7 +184,7 @@ project, so they are the user's call.
 | M2b | Video as datagrams with selective resend and LTR instead of an ordered stream. | built and measured, off by default (`--datagram-video`): see "Video as datagrams" |
 | M2c | Video on a QUIC stream per frame: QUIC resends, the viewer skips ahead with a recovery frame. | built and measured, off by default (`--frame-streams`), recommended as the default: see "A stream per frame" |
 | M3 | Login window (nobody logged in): root LaunchDaemon holding the connection plus a LaunchAgent limited to the `LoginWindow` session. | later |
-| M4 | Lid closed without a display (virtual display), audio, clipboard, several displays. | later |
+| M4 | Lid closed without a display (virtual display), audio, several displays. The clipboard is done, see "Clipboard". | later |
 
 Using the Python tunnel in M1 is **my proposal, not a user decision**. The reason:
 it is already measured on this path, and it lets M1 answer the risky macOS
@@ -200,6 +200,7 @@ swap M1 and M2.
 Cargo.toml                 workspace
 rustfmt.toml               120 columns
 crates/transport/          the direct path and QUIC on it; see "Rust transport"
+crates/clipboard/          the Mac's clipboard for both sides; see "Clipboard"
 crates/proto/              wire messages and framing, no macOS code
   src/message.rs           message types
   src/video/               video as datagrams: fragments, the viewer's assembler, the host's memory of sent frames;
@@ -211,10 +212,12 @@ crates/host/               binary macremote-host (runs on the host Mac)
   src/args.rs              the host's options, also checked by `on` (unit tested)
   src/serve.rs             the host itself: permission report, accept loop, status file
   src/agent.rs             the LaunchAgent: install, start, stop, remove; agent/plist.rs: its property list
-  src/control.rs           what `on`, `off` and `status` print; status_file.rs: what the running host reports
+  src/control.rs           what `on`, `off` and `status` print; status_file.rs: what the running host reports;
+                           other_host.rs: stopping a host that launchd does not run
   src/shutdown.rs          on SIGTERM or Ctrl-C the session's connection is closed before exit
   src/session.rs           one viewer connection: wiring of the parts below, adaptation loop
-  src/session/io.rs        reader and writer threads, what the reader leaves for the loop
+  src/session/io.rs        the connection's threads, what the reader leaves for the loop
+  src/session/clipboard.rs the host's clipboard for one viewer; coming.rs: keeps a paste behind its text
   src/capture.rs           ScreenCaptureKit stream, reconfigure on resolution change
   src/encoder.rs           VideoToolbox HEVC session, forced keyframes
   src/encoder/output.rs    frame bytes and parameter sets out of a sample buffer
@@ -237,7 +240,8 @@ crates/viewer/             binary macremote-viewer (runs on the viewer Mac)
   src/display.rs           AVSampleBufferDisplayLayer, building CMSampleBuffers
   src/input.rs             the content view: NSEvent capture, mapping to proto messages
   src/net.rs               connection and its threads; net/receive.rs: stream and datagrams in; net/frames.rs: streams
-                           per frame in; net/decode.rs: the decoder thread; net/target.rs: which host is wanted;
+                           per frame in; net/decode.rs: the decoder thread, decode/queue.rs: what waits for it;
+                           net/outbox.rs: the way to one host; net/target.rs: which host is wanted;
                            net/route.rs: ssh and the check of a typed address; net/signin.rs: sending the user to
                            the browser when Tailscale wants a sign-in
   src/display/check.rs     decoder without a picture, for the viewer without a window
@@ -250,7 +254,9 @@ scripts/
   run-viewer.sh            build and run the viewer; the window asks for the host unless MACREMOTE_PEER is set
   pathtest.sh              measure the transport alone on the real path
   measure-video.sh         one run of host and windowless viewer, with a summary of delays and pauses
-  host/                    Info.plist of MacRemoteHost.app
+  bundle-viewer.sh         MacRemote.app: the viewer with the host inside it
+  build-release.sh         what a release consists of; ci/: steps only the build machine needs
+  host/, viewer/           Info.plist of each app
 ```
 
 Keep each file near 100-200 lines; split when one passes 250 (the user's global
@@ -632,7 +638,7 @@ lock screen, because that would mean locking the host Mac.
 src/lib.rs            offer() for the viewer, answer() for the host
 src/signal.rs         signalling messages; signal/channel.rs: a channel with time limits
 src/ssh.rs            viewer side: the command on the host Mac, over ssh; ssh/signin.rs: Tailscale's sign-in check
-src/local.rs          host side: the Unix socket and the relay that `signal` runs
+src/local.rs          host side: the Unix socket and the relay that `signal` runs; local/claim.rs: one host per socket
 src/stun.rs, nat.rs   STUN binding requests; classifying the NAT from the answers
 src/probe.rs          the punch packets
 src/punch.rs          the prober; punch/opener.rs: the side with many sockets
@@ -647,6 +653,7 @@ src/congestion.rs     the pacing-rate controller
 src/conn.rs           blocking reader, writer and handle for host and viewer
 src/datagram.rs       unreliable datagrams next to the stream
 src/frames.rs         a one-way stream per frame, abandoning and stopping; frames/receive.rs: the receiving end
+src/bulk.rs           large data nobody waits for (the clipboard), served after everything else
 src/bin/pathtest.rs   macremote-pathtest, used by scripts/pathtest.sh
 ```
 
@@ -1003,6 +1010,15 @@ copy outside an app bundle.
   terminal's permissions, not the app's, so the running host writes these to
   `~/.macremote/host-status` (`status_file.rs`) when it starts and when a
   viewer comes or goes.
+- There is one host per signalling socket: it holds a lock next to the socket
+  for as long as it lives (`transport/src/local/claim.rs`), and another that is
+  started there ends at once. Before, a host opened like any app, as macOS does
+  itself with "Quit & Reopen" after a permission is granted, took the socket from the
+  agent's unnoticed: `status` had no details, its sessions were not in the log,
+  and `off` left it running. The agent's host goes first: it stops one that was
+  started by hand and takes its place. `off` stops both, and `status` names the
+  one viewers reach. Hosts from before 2026-12-14 hold no lock, so they are not
+  noticed; a new host still takes the socket from them.
 - A viewer that reaches a Mac where it is off is told "remote control is off
   on this Mac; turn it on there with `macremote-host on`".
 - A stopped host (SIGTERM from launchd, or Ctrl-C) closes the session's
@@ -1097,6 +1113,137 @@ Not checked: a real Tailscale check from request to acceptance (the wording of
 the request is from a real one, that of the acceptance from memory of
 Tailscale's documentation; if it differs the connection still goes on), and a
 display that changes in the middle of a session.
+
+## Clipboard (2026-12-14)
+
+- The viewer's title bar has a clipboard button: send, get, and "Sync Automatically", which is off
+  at every start and outlasts a lost connection.
+- `crates/clipboard` is one thread per side that owns the pasteboard. It polls the change count
+  every 400 ms while watching, as macOS has no notification for a copy. What it writes itself is not
+  a change, so nothing goes back and forth. What was copied before watching began is not sent.
+- What a password manager marks as concealed or transient (nspasteboard.org) is never sent
+  automatically, only when the user presses Send. The marks and the change count are looked at again
+  after the read: macOS can hold a read until the user answers, and gives what is there by then.
+- For the same reason everything that is asked of the clipboard says what it is for: the connection,
+  and for what happens by itself also the setting it comes from. Whether that still holds is looked
+  at before a read, after it and before the clipboard is replaced, on both Macs. So nothing is read,
+  sent or replaced for a host that is gone, or by itself after the user switched that off.
+- The viewer takes text from the host only when it asked for it, once per request, or sync is on.
+- Messages: `RequestClipboard` and `WatchClipboard` to the host on the ordered stream; `Clipboard`
+  either way and `NoClipboard` with the reason back, apart from it (`transport/src/bulk.rs`). At most
+  1 MB of text (`MAX_CLIPBOARD_LEN`); a longer one is an invalid message, and neither it nor what comes
+  after it is taken in that session.
+- The text goes in parts of 32 KB, each on a QUIC stream of its own with the lowest priority, the next
+  once the one before it was acknowledged. Priority alone is not enough: the send window is shared by
+  all streams, and a text that fills it blocks the writes of the others.
+- Input can now overtake the text, so the viewer announces it on the ordered stream
+  (`ClipboardComing`), and the host holds a key pressed with Command, and the input after it, until the
+  text is on the clipboard, for at most 5 seconds. Paste from a menu with the mouse is not held.
+- Protocol version 4. A new viewer accepts hosts from version 2 on and leaves the button disabled
+  before version 4; an older viewer refuses a version 4 host. Version 3, with the text on the ordered
+  stream, was never released.
+
+Checked on the real pair, with version 3, a second, temporary host and pasteboards of their own: send,
+get, both directions automatically, nothing while it is off, no echo, and a version 2 host. The host read the
+real clipboard (macOS 26.7.3) without a prompt from macOS. Not checked: text near the limit on the
+real path, and a Mac where macOS does ask. For version 4 see the next section.
+
+## What one session leaves to the next, and what holds up what (2026-12-14)
+
+From a second review of the branch; all seven findings held.
+
+- The decoder thread outlives the connections, and every host numbers its frames from 0. What waits for
+  it belongs to one connection and goes with it, and what it says about a frame goes to the host that
+  sent it or to nobody (`viewer/src/net/decode/queue.rs`).
+- A decoder that is 300 ms behind jumps to the newest key or recovery frame that waits. Without one it
+  goes on in order and asks for a key frame, at most every 2 seconds. Beyond 48 MB everything that waits
+  is dropped. The window's layer takes frames without waiting, so this is for when it stands still.
+- Disconnect and Connect only hang up, on the main thread; the reader thread waits for the closing packet
+  to leave. From then on nothing that still waits reaches the old host or this Mac's clipboard.
+- The threads that receive video look at their clocks every 5 ms only while the assembler or the
+  sequencer waits for something (`waiting()`), otherwise every 250 ms. The one for datagrams ends when
+  the host turns out to send its video another way. No change of the protocol was needed for it.
+
+Measured on one Mac over loopback: the viewer's network code against a stand-in for the host, both ends
+pacing at 10 Mbps, two runs each, before (commit e960f64) and after:
+
+| | before | after |
+| --- | --- | --- |
+| Longest delay of input while 1 MB of text is sent | 928 and 959 ms | 28 and 28 ms |
+| Time for that text | 933 and 963 ms | 900 and 902 ms |
+| `disconnect()` holds the main thread for | 201 and 202 ms | 0.1 ms or less |
+| Wakeups per second, connected, still picture | 335 and 335 | 18 and 18 |
+
+The text takes a round trip for each 32 KB, so on a fast path it is slower than before.
+
+On the real pair (direct path, round trip 17 to 22 ms, the host locked, 3024x1964 at 58 fps), against a
+temporary second host with a pasteboard of its own, one run:
+
+- 1 MB took 0.94 s to the host and 0.86 s back. The pointer on the host was at most 13 ms later than at its
+  quickest during the first second after Send (median 3 ms), as before it; the host skipped no frame, its
+  backlog stayed at 0 ms and the viewer lost nothing.
+- A key with Command pressed 140 ms after Send, and the pointer move after it, were done 1 ms after the
+  text was on the clipboard; a move just before the key was done at once.
+- Automatic both ways, and nothing either way after switching it off. `disconnect()` in the middle of 1 MB
+  returned at once and left the host's clipboard as it was; connecting again worked.
+
+Not checked: Paste in an app on an unlocked host, a Mac where macOS asks, the window, and battery life.
+
+## The switch for this Mac (2026-12-14)
+
+The form's lower part turns the host on this Mac on and off and shows what `macremote-host status`
+says: missing permissions, who is connected. `viewer/src/this_mac.rs` runs the host's command line; the
+released app carries the host in `Contents/Helpers` and installs it to `~/Applications` when it is
+switched on and differs from the one there, or the one there does not run. The copy is made in a
+directory of its own next to it. "Off" is shown only when no host is installed or its command line says so: a host that
+still runs after being switched off shows as on, so that it can be turned off, and when the command
+line cannot be asked the form says that and why. `macremote-host on` from the switch uses no options, so
+options given on the command line before are gone after switching off and on.
+
+Checked: the switch in the window against a stand-in for the command line, and the installation in a
+unit test. Not checked: the switch with the real host, and the first start on a Mac without permissions.
+
+## Direct path and Tailscale compared (2026-12-14)
+
+Question: what does the direct path gain over the relay Tailscale falls back to between these two
+networks? The results are in the README; this is how they were made.
+
+- Same tool, transport and traffic both ways: `macremote-pathtest`, 30 fps, one frame in 150 six times
+  larger, the controlled Mac sending. `--window 1024` on both, because the app's 256 kB send window
+  allows only about 17 Mbps at a 125 ms round trip and would have held the relay back.
+- Through Tailscale both ends have to learn their addresses inside the VPN. A STUN server on one
+  Mac's Tailscale address does that, and the ordinary set-up then meets there:
+
+  ```
+  cd tools && /usr/bin/python3 -m natprobe.stunserver <tailscale address> 13478 13479
+  scripts/pathtest.sh --window 1024 --mbps 12 --seconds 20 --stun <address>:13478,<address>:13479
+  scripts/pathtest.sh --window 1024 --mbps 12 --seconds 20
+  ```
+
+- Router facts come from `tailscale netcheck` on both Macs (`MappingVariesByDestIP`, `PortMapping`, IPv6)
+  and from `natprobe run` on 2026-12-03 for the failed plain punch.
+- `tailscale ping` before, between and after: 50 of 50 through the relay in Hong Kong, 79-204 ms, median
+  97 ms. On 2026-12-03 most were 84-90 ms.
+
+Medians, with the lowest and highest run in brackets:
+
+| | Direct | Tailscale |
+|---|---|---|
+| 12 Mbps, 5 runs: round trip | 23.8 ms (23.6-24.4) | 123.7 ms (120.8-124.7) |
+| frame delay p50 | 8.3 ms (6.7-9.6) | 9.4 ms (8.9-11.7) |
+| frame delay p95 | 20.8 ms (16.6-35.5) | 71.9 ms (35.0-79.8) |
+| frame delay p99, worst | 74.5, 201 ms | 119.8, 247 ms |
+| 24 Mbps, 3 runs: round trip | 27.5 ms (26.4-28.7) | 366.5 ms (352.8-369.6) |
+| frame delay p50 | 33.5 ms (28.4-77.1) | 251.8 ms (234.7-253.1) |
+| frame delay p95 | 182 ms (156-200) | 285 ms (256-341) |
+
+- Three more rounds at 12 Mbps ran while programs were being compiled on the viewing Mac and are left
+  out. They were worse for Tailscale (p95 up to 160 ms), so leaving them out is in its favour. Other
+  programs kept that Mac busy during all runs, which touches both ways alike.
+- At 24 Mbps neither way is comfortable with the large window: the direct path had 27% of frames more
+  than 100 ms late, against 1 of 4200 over 70 s on 2026-12-03 with the Python tunnel.
+- The direct round trip was 24 ms, against 11-16 ms on 2026-12-03. Not looked into.
+- Not measured: Tailscale with a direct connection of its own, and the real app through Tailscale.
 
 ## Order of work and what "done" means
 

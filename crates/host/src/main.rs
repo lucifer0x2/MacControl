@@ -15,6 +15,7 @@ mod encoder;
 mod input;
 mod lock;
 mod log;
+mod other_host;
 mod sendq;
 mod serve;
 mod session;
