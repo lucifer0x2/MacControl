@@ -70,7 +70,8 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 - `crates/clipboard`: the Mac's clipboard for both sides. Text only; its content is never logged.
 - `crates/transport`: STUN, punch, signalling, QUIC, pacing. `crates/host`: capture, encode, input.
   `crates/viewer`: window, decode, input. Host and viewer depend on proto, clipboard and transport,
-  never on each other: the viewer runs the host's command line (`this_mac.rs`).
+  never on each other: the viewer runs the host's command line (`this_mac.rs`). Clipboard takes its
+  size limit from proto.
 - `tools/natprobe` is the Python reference for raw-path experiments; no Rust code or script in
   `scripts/` depends on it.
 - Survey responsibilities and public interfaces before changing a feature; keep modules focused with
@@ -95,8 +96,8 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 - The Rust transport (M2a) is in use. Video as datagrams (M2b) and a stream per frame (M2c) are
   built and off by default; M2c is recommended as the default, the decision is open.
 - The host is turned on and off with `macremote-host on|off|status` or the switch in the viewer's form.
-- Clipboard: send, get, automatic (off by default). Protocol 3: a viewer still talks to a version 2
-  host, but an older viewer refuses a new host, so update both Macs.
+- Clipboard: send, get, automatic (off by default). Protocol 4: a viewer still talks to older hosts,
+  without the clipboard, but an older viewer refuses a new host, so update both Macs.
 - `.github/workflows/release.yml` is written and its steps were run locally; never run on GitHub yet.
 - Fixed on 2026-12-14: a Tailscale sign-in check opens the browser and is waited for; the host
   survives its main display being replaced ("Tailscale sign-in and sleeping displays" in the plan).
