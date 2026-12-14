@@ -1,16 +1,18 @@
 //! What the main thread holds after start-up, and the window's two faces:
 //! the form while not connected, the video once a host is chosen.
 
+use super::clipboard_menu::ClipboardMenu;
 use super::connect::ConnectForm;
+use super::proxy::UiProxy;
 use crate::input::VideoView;
 use crate::net::{check_peer, Link, Route};
-use crate::recent;
+use crate::{recent, this_mac};
 use macremote_proto::MaxRes;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSPopUpButton, NSTextField, NSWindow, NSWorkspace};
 use objc2_av_foundation::AVSampleBufferDisplayLayer;
 use objc2_foundation::{ns_string, NSSize, NSString, NSURL};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 pub(super) struct Ui {
     pub window: Retained<NSWindow>,
@@ -19,6 +21,7 @@ pub(super) struct Ui {
     pub form: ConnectForm,
     pub status: Retained<NSTextField>,
     pub popup: Retained<NSPopUpButton>,
+    pub clipboard: ClipboardMenu,
     pub link: std::sync::Arc<Link>,
     /// What ssh runs on the host, for every address typed.
     pub remote_command: String,
@@ -27,6 +30,9 @@ pub(super) struct Ui {
     /// The host being connected to, kept in the recent hosts once reached:
     /// an address that never worked is not worth offering again.
     pub peer: RefCell<Option<String>>,
+    /// The host on this Mac is being turned on or off.
+    pub host_busy: Cell<bool>,
+    pub proxy: UiProxy,
 }
 
 impl Ui {
@@ -79,6 +85,7 @@ impl Ui {
     /// The host answered: it goes first in the recent hosts.
     pub fn on_connected(&self, connected: bool) {
         self.view.set_hide_cursor(connected && !self.keep_cursor);
+        self.clipboard.set_usable(self.link.clipboard_usable());
         if let Some(peer) = self.peer.borrow().as_deref().filter(|_| connected) {
             recent::remember(peer);
             self.form.set_recent(&recent::load());
@@ -97,6 +104,7 @@ impl Ui {
     /// Back to the address field, with why the last attempt failed if it did.
     pub fn show_form(&self, error: Option<&str>) {
         self.view.set_hide_cursor(false);
+        self.clipboard.set_usable(false);
         // The last host's last picture must not greet the next one.
         // SAFETY: the renderer takes a flush from any thread.
         unsafe { self.layer.sampleBufferRenderer().flushWithRemovalOfDisplayedImage_completionHandler(true, None) };
@@ -107,5 +115,51 @@ impl Ui {
         self.form.show_error(error.unwrap_or(""));
         self.window.makeFirstResponder(Some(&self.form.field));
         self.status.setStringValue(ns_string!("Not connected"));
+        self.refresh_host_switch();
+    }
+
+    /// Keys go to the host again, not to the control just used.
+    pub fn give_keys_back(&self) {
+        if self.view.window().is_some() {
+            self.window.makeFirstResponder(Some(&self.view));
+        }
+    }
+
+    pub fn switch_clipboard_sync(&self) {
+        let on = !self.link.clipboard_automatic();
+        self.link.set_clipboard_automatic(on);
+        self.clipboard.set_automatic(on);
+    }
+
+    /// Shows how the host on this Mac stands, as soon as it has said so.
+    pub fn refresh_host_switch(&self) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let access = this_mac::access();
+            proxy.on_main(move |ui| {
+                if !ui.host_busy.get() {
+                    ui.form.host.show(&access);
+                }
+            });
+        });
+    }
+
+    /// The user moved the switch: turns the host on this Mac on or off.
+    pub fn switch_host(&self) {
+        let on = self.form.host.wanted();
+        self.host_busy.set(true);
+        self.form.host.busy(if on { "Turning on…" } else { "Turning off…" });
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let outcome = this_mac::allow(on);
+            let access = this_mac::access();
+            proxy.on_main(move |ui| {
+                ui.host_busy.set(false);
+                match outcome {
+                    Ok(()) => ui.form.host.show(&access),
+                    Err(problem) => ui.form.host.show_problem(&access, &problem),
+                }
+            });
+        });
     }
 }

@@ -18,7 +18,11 @@ written in Rust with our own screen sharing (not VNC).
 - The viewer's top bar has a control for the maximum resolution.
 - Remote control is turned on and off from a command line inside the host app; `off` stops the host
   and it stays off after the next login.
-- The viewer asks for the host's address.
+- The viewer asks for the host's address. Its form also turns remote control of this Mac on and off.
+- The clipboard can be sent, fetched, or kept the same on both Macs automatically; automatic is off
+  by default.
+- GitHub builds the releases, with the caching the user knows from another project: `target/` is kept
+  and the workflow runs on `main`.
 
 ## Milestones
 
@@ -29,7 +33,7 @@ written in Rust with our own screen sharing (not VNC).
 | M2b | Video as datagrams with selective resend (`--datagram-video`) | built, off by default |
 | M2c | A QUIC stream per frame (`--frame-streams`) | built, off by default |
 | M3 | Login window, nobody logged in | later |
-| M4 | Lid closed without a display, audio, clipboard, several displays | later |
+| M4 | Lid closed without a display, audio, several displays | later |
 
 ## Acceptance criteria
 
@@ -53,3 +57,5 @@ written in Rust with our own screen sharing (not VNC).
   to. A pair of NATs that both keep one port is unit tested only.
 - The path is IPv4 only.
 - The size of a single frame is not capped.
+- The clipboard carries text up to 1 MB, no pictures, files or formatting.
+- The released app is not notarized by Apple.

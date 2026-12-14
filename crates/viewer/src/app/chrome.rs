@@ -1,5 +1,6 @@
 //! The window's fixed furniture: the bar in the title bar and the menu.
 
+use super::clipboard_menu::{self, ClipboardMenu};
 use super::Delegate;
 use macremote_proto::MaxRes;
 use objc2::rc::Retained;
@@ -11,18 +12,24 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
-const BAR_SIZE: NSSize = NSSize { width: 560.0, height: 30.0 };
+const BAR_SIZE: NSSize = NSSize { width: 620.0, height: 30.0 };
 const POPUP_WIDTH: f64 = 110.0;
 
-/// The bar at the right of the title bar: status text, then the pop-up.
-pub(super) fn top_bar(
-    mtm: MainThreadMarker,
-    delegate: &Delegate,
-) -> (Retained<NSTitlebarAccessoryViewController>, Retained<NSTextField>, Retained<NSPopUpButton>) {
+pub(super) struct TopBar {
+    pub bar: Retained<NSTitlebarAccessoryViewController>,
+    pub status: Retained<NSTextField>,
+    pub popup: Retained<NSPopUpButton>,
+    pub clipboard: ClipboardMenu,
+}
+
+/// The bar at the right of the title bar: status text, then the clipboard
+/// and the maximum resolution.
+pub(super) fn top_bar(mtm: MainThreadMarker, delegate: &Delegate) -> TopBar {
     let bar_view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), BAR_SIZE));
 
     let status = NSTextField::labelWithString(ns_string!("Starting…"), mtm);
-    status.setFrame(NSRect::new(NSPoint::new(0.0, 7.0), NSSize::new(BAR_SIZE.width - POPUP_WIDTH - 16.0, 16.0)));
+    let controls = clipboard_menu::WIDTH + 4.0 + POPUP_WIDTH + 8.0;
+    status.setFrame(NSRect::new(NSPoint::new(0.0, 7.0), NSSize::new(BAR_SIZE.width - controls - 8.0, 16.0)));
     status.setAlignment(NSTextAlignment::Right);
     // SAFETY: reading a constant.
     status.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(NSFont::smallSystemFontSize(), unsafe {
@@ -30,6 +37,11 @@ pub(super) fn top_bar(
     })));
     status.setTextColor(Some(&NSColor::secondaryLabelColor()));
     bar_view.addSubview(&status);
+
+    let clipboard_at = NSPoint::new(BAR_SIZE.width - controls, 2.0);
+    let clipboard =
+        ClipboardMenu::new(mtm, delegate, NSRect::new(clipboard_at, NSSize::new(clipboard_menu::WIDTH, 26.0)));
+    bar_view.addSubview(&clipboard.button);
 
     let popup_frame =
         NSRect::new(NSPoint::new(BAR_SIZE.width - POPUP_WIDTH - 8.0, 2.0), NSSize::new(POPUP_WIDTH, 26.0));
@@ -48,7 +60,7 @@ pub(super) fn top_bar(
     let bar = NSTitlebarAccessoryViewController::new(mtm);
     bar.setView(&bar_view);
     bar.setLayoutAttribute(NSLayoutAttribute::Trailing);
-    (bar, status, popup)
+    TopBar { bar, status, popup, clipboard }
 }
 
 /// The application menu, with Disconnect and Quit, and an Edit menu for the

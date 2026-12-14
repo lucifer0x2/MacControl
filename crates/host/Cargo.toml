@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "MacRemote host: captures the screen, encodes HEVC and injects input"
 
 [dependencies]
+macremote-clipboard.workspace = true
 macremote-proto.workspace = true
 macremote-transport.workspace = true
 libc.workspace = true

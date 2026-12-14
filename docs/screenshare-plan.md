@@ -184,7 +184,7 @@ project, so they are the user's call.
 | M2b | Video as datagrams with selective resend and LTR instead of an ordered stream. | built and measured, off by default (`--datagram-video`): see "Video as datagrams" |
 | M2c | Video on a QUIC stream per frame: QUIC resends, the viewer skips ahead with a recovery frame. | built and measured, off by default (`--frame-streams`), recommended as the default: see "A stream per frame" |
 | M3 | Login window (nobody logged in): root LaunchDaemon holding the connection plus a LaunchAgent limited to the `LoginWindow` session. | later |
-| M4 | Lid closed without a display (virtual display), audio, clipboard, several displays. | later |
+| M4 | Lid closed without a display (virtual display), audio, several displays. The clipboard is done, see "Clipboard". | later |
 
 Using the Python tunnel in M1 is **my proposal, not a user decision**. The reason:
 it is already measured on this path, and it lets M1 answer the risky macOS
@@ -200,6 +200,7 @@ swap M1 and M2.
 Cargo.toml                 workspace
 rustfmt.toml               120 columns
 crates/transport/          the direct path and QUIC on it; see "Rust transport"
+crates/clipboard/          the Mac's clipboard for both sides; see "Clipboard"
 crates/proto/              wire messages and framing, no macOS code
   src/message.rs           message types
   src/video/               video as datagrams: fragments, the viewer's assembler, the host's memory of sent frames;
@@ -250,7 +251,9 @@ scripts/
   run-viewer.sh            build and run the viewer; the window asks for the host unless MACREMOTE_PEER is set
   pathtest.sh              measure the transport alone on the real path
   measure-video.sh         one run of host and windowless viewer, with a summary of delays and pauses
-  host/                    Info.plist of MacRemoteHost.app
+  bundle-viewer.sh         MacRemote.app: the viewer with the host inside it
+  build-release.sh         what a release consists of; ci/: steps only the build machine needs
+  host/, viewer/           Info.plist of each app
 ```
 
 Keep each file near 100-200 lines; split when one passes 250 (the user's global
@@ -1097,6 +1100,37 @@ Not checked: a real Tailscale check from request to acceptance (the wording of
 the request is from a real one, that of the acceptance from memory of
 Tailscale's documentation; if it differs the connection still goes on), and a
 display that changes in the middle of a session.
+
+## Clipboard (2026-12-14)
+
+- The viewer's title bar has a clipboard button: send, get, and "Sync Automatically", which is off
+  at every start and outlasts a lost connection.
+- `crates/clipboard` is one thread per side that owns the pasteboard. It polls the change count
+  every 400 ms while watching, as macOS has no notification for a copy. What it writes itself is not
+  a change, so nothing goes back and forth. What was copied before watching began is not sent.
+- What a password manager marks as concealed or transient (nspasteboard.org) is never sent
+  automatically, only when the user presses Send.
+- The viewer takes text from the host only when it asked for it or sync is on.
+- Messages: `Clipboard` either way, `RequestClipboard` and `WatchClipboard` to the host,
+  `NoClipboard` with the reason back. They go on the ordered stream, at most 1 MB of text.
+- Protocol version 3. A new viewer accepts a version 2 host and leaves the button disabled; a
+  version 2 viewer refuses a version 3 host.
+
+Checked on the real pair with a second, temporary host and pasteboards of their own: send, get, both
+directions automatically, nothing while it is off, no echo, and a version 2 host. The host read the
+real clipboard (macOS 26.7.3) without a prompt from macOS. Not checked: text near the limit on the
+real path, and a Mac where macOS does ask.
+
+## The switch for this Mac (2026-12-14)
+
+The form's lower part turns the host on this Mac on and off and shows what `macremote-host status`
+says: missing permissions, who is connected. `viewer/src/this_mac.rs` runs the host's command line; the
+released app carries the host in `Contents/Helpers` and installs it to `~/Applications` when it is
+switched on and differs from the one there. `macremote-host on` from the switch uses no options, so
+options given on the command line before are gone after switching off and on.
+
+Checked: the switch in the window against a stand-in for the command line, and the installation in a
+unit test. Not checked: the switch with the real host, and the first start on a Mac without permissions.
 
 ## Order of work and what "done" means
 

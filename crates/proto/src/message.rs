@@ -1,7 +1,12 @@
 //! Message types. See `codec` for the byte layout.
 
 /// Bumped whenever the byte layout changes; sent in `Hello`.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
+/// The oldest host a viewer still gets along with. It knows nothing of the
+/// clipboard, and takes a message it does not know for a broken connection.
+pub const OLDEST_HOST_VERSION: u16 = 2;
+/// The first version with the clipboard messages.
+pub const CLIPBOARD_SINCE: u16 = 3;
 
 /// Bits of `InputEvent::Pointer::buttons`.
 pub mod buttons {
@@ -93,6 +98,16 @@ pub enum InputEvent {
     Scroll { dx: f32, dy: f32, precise: bool },
 }
 
+/// Why a side sends no text for the clipboard although it was asked to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoClipboard {
+    /// Empty, or something other than text.
+    Nothing,
+    TooLong,
+    /// macOS does not let the app read it.
+    Denied,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     // host -> viewer
@@ -148,5 +163,20 @@ pub enum Message {
     /// The viewer has decoded `frame`, which asked to be confirmed.
     Confirm {
         frame: u32,
+    },
+    /// Asks for the host's clipboard: answered with `Clipboard` or
+    /// `NoClipboard`.
+    RequestClipboard,
+    /// Whether the host sends its clipboard by itself whenever something is
+    /// copied there. Off until asked for.
+    WatchClipboard {
+        on: bool,
+    },
+    // host -> viewer
+    NoClipboard(NoClipboard),
+    // either way
+    /// Text for the other side's clipboard.
+    Clipboard {
+        text: String,
     },
 }

@@ -7,13 +7,8 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
-cargo build --release --manifest-path "$ROOT/Cargo.toml" -p macremote-host
-
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
-cp "$ROOT/scripts/host/Info.plist" "$APP/Contents/Info.plist"
-cp "$ROOT/target/release/macremote-host" "$APP/Contents/MacOS/macremote-host"
-codesign --force --sign "$SIGN_IDENTITY" "$APP"
-codesign --verify --strict "$APP"
+build_all
+make_app "$APP" "$ROOT/scripts/host/Info.plist" "$ROOT/target/release/macremote-host"
+sign_app "$APP"
 echo "bundled and signed: $APP"
-codesign -d -r- "$APP" 2>&1 | grep '^designated'
+codesign -d -r- "$APP" 2>&1 | grep '^designated' || true

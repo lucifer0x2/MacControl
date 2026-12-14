@@ -21,3 +21,13 @@
   described there. The new host is installed on one of the two Macs only.
 - Open: install host and viewer on the other Mac; a real Tailscale check; a display change during a
   session.
+
+### Clipboard, switch for this Mac, release workflow — 2026-12-14
+
+- Done on `feat/clipboard-host-switch-release`: clipboard (send, get, automatic), the switch in the
+  form, `MacRemote.app` with the host inside, release scripts and workflow. Sections "Clipboard" and
+  "The switch for this Mac" in `docs/screenshare-plan.md`, and `docs/releasing.md`.
+- Checks: 194 unit tests pass (2 hardware tests not run), clippy and format clean; window and real
+  pair as described there; the workflow's steps run locally, signing with a throwaway certificate.
+- Open: the repository is not on GitHub, so the workflow itself has never run; the signing secrets;
+  install the new version on both Macs together (protocol 3).

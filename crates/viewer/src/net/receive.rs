@@ -7,7 +7,7 @@
 use super::decode::Decode;
 use super::{Link, Ui};
 use macremote_proto::video::{self, Assembler, Event, Frame, FrameKind, Timing};
-use macremote_proto::{read_message, Message, PROTOCOL_VERSION};
+use macremote_proto::{read_message, Message, OLDEST_HOST_VERSION, PROTOCOL_VERSION};
 use macremote_transport::{Datagrams, Reader};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Sender;
@@ -27,14 +27,19 @@ impl Link {
         loop {
             let work = match read_message(&mut reader) {
                 Ok(Message::Hello { version, width, height, locked }) => {
-                    if version != PROTOCOL_VERSION {
+                    if !(OLDEST_HOST_VERSION..=PROTOCOL_VERSION).contains(&version) {
                         ui.status(format!("Host speaks protocol {version}, this viewer {PROTOCOL_VERSION}"));
                         return;
                     }
                     let mut live = self.live.lock().unwrap();
+                    let first = !live.connected;
                     live.connected = true;
+                    live.version = version;
                     live.locked = locked;
                     drop(live);
+                    if first {
+                        self.clipboard_connected();
+                    }
                     ui.hello(width, height);
                     ui.connected(true);
                     continue;
@@ -51,6 +56,14 @@ impl Link {
                 }
                 Ok(Message::State { locked, .. }) => {
                     self.live.lock().unwrap().locked = locked;
+                    continue;
+                }
+                Ok(Message::Clipboard { text }) => {
+                    self.on_host_clipboard(text);
+                    continue;
+                }
+                Ok(Message::NoClipboard(why)) => {
+                    self.on_no_host_clipboard(why);
                     continue;
                 }
                 Ok(_) => continue,

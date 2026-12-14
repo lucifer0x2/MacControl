@@ -5,10 +5,13 @@
 //! `receive`) and off the per-frame streams (see `frames`), whichever the
 //! host uses, and another writes what the others want sent, so that none of
 //! them ever waits for the network. The decoder thread feeds the video sink
-//! (see `decode`); the ticker sends feedback and refreshes the status text.
+//! (see `decode`); the ticker sends feedback and refreshes the status text
+//! (see `live`).
 
+mod clipboard;
 mod decode;
 mod frames;
+mod live;
 mod receive;
 mod route;
 mod signin;
@@ -17,8 +20,8 @@ mod target;
 pub use route::{check_peer, Route, DEFAULT_REMOTE_COMMAND};
 
 use crate::display::FrameSink;
-use crate::stats::{DelayTracker, Rates};
 use decode::Decode;
+use live::{Live, FEEDBACK_EVERY};
 use macremote_proto::{MaxRes, Message};
 use macremote_transport::{Connection, Handle, Writer};
 use signin::SignIn;
@@ -29,11 +32,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use target::{Target, Wanted};
 
-const FEEDBACK_EVERY: Duration = Duration::from_millis(250);
 /// Every attempt has the host open hundreds of sockets, so not too often.
 const RECONNECT_AFTER: Duration = Duration::from_secs(3);
-/// The status text also goes to stderr this often, for logs.
-const LOG_EVERY_TICKS: u32 = 20;
 
 /// What the network threads tell the user interface. Called off the main thread.
 pub trait Ui: Send + Sync {
@@ -45,19 +45,6 @@ pub trait Ui: Send + Sync {
     fn failed(&self, error: String);
     /// The host lets this viewer in once the user has signed in at `url`.
     fn sign_in(&self, url: &str);
-}
-
-#[derive(Default)]
-struct Live {
-    connected: bool,
-    size: Option<(u32, u32)>,
-    locked: bool,
-    tracker: DelayTracker,
-    rates: Rates,
-    ticks: u32,
-    /// Frames the decoder took, and frames it refused.
-    decoded: u64,
-    undecodable: u64,
 }
 
 pub struct Link {
@@ -72,6 +59,7 @@ pub struct Link {
     /// The connection's video came on the stream or on streams of its own,
     /// so the datagram thread has nothing to ask the host for.
     video_elsewhere: AtomicBool,
+    clipboard: clipboard::Shared,
 }
 
 impl Link {
@@ -83,6 +71,7 @@ impl Link {
             max_resolution: Mutex::new((MaxRes::Auto, 0, 0)),
             live: Mutex::default(),
             video_elsewhere: AtomicBool::new(false),
+            clipboard: Default::default(),
         })
     }
 
@@ -131,6 +120,7 @@ impl Link {
 
     /// Without a `sink` the video is received and measured but not shown.
     pub fn start(self: &Arc<Self>, sink: Option<Box<dyn FrameSink>>, ui: Arc<dyn Ui>) {
+        self.start_clipboard();
         let (to_decoder, work) = mpsc::channel();
         let link = self.clone();
         std::thread::Builder::new()
@@ -202,38 +192,11 @@ impl Link {
             self.read_stream(reader, to_decoder, ui, epoch);
             // The scope waits for these threads: the writer ends with
             // its outbox, the video threads with the connection.
+            self.clipboard_disconnected();
             *self.outbox.lock().unwrap() = None;
             self.close();
         });
         *self.live.lock().unwrap() = Live::default();
-    }
-
-    fn tick(&self, ui: &dyn Ui) {
-        let mut live = self.live.lock().unwrap();
-        if !live.connected {
-            return;
-        }
-        let feedback = live.tracker.take_feedback();
-        live.rates.push(&feedback);
-        let (fps, mbps, delay) = live.rates.summary(FEEDBACK_EVERY.as_secs_f64());
-        let lost = match live.rates.lost() {
-            0 => String::new(),
-            frames => format!(" · {frames} lost"),
-        };
-        let text = match live.size {
-            Some((w, h)) => format!(
-                "{w}×{h} · {fps:.0} fps · {mbps:.1} Mbps · delay {delay} ms{lost} · {}",
-                if live.locked { "Locked" } else { "Unlocked" }
-            ),
-            None => "Connected, waiting for video…".to_string(),
-        };
-        live.ticks += 1;
-        if live.ticks % LOG_EVERY_TICKS == 0 {
-            eprintln!("{text} | decoded {}, refused {}", live.decoded, live.undecodable);
-        }
-        drop(live);
-        self.send(&Message::Feedback(feedback));
-        ui.status(text);
     }
 }
 

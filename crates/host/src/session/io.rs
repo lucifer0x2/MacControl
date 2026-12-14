@@ -1,5 +1,6 @@
 //! The two connection threads of a session and the state they share with it.
 
+use super::clipboard;
 use super::outgoing::{write_loop, Lanes, Queue, Shared};
 use super::video::Video;
 use crate::encoder::Encoder;
@@ -43,7 +44,7 @@ impl Threads {
         let reader = {
             let (queue, inbox) = (queue.clone(), inbox.clone());
             std::thread::Builder::new().name("reader".into()).spawn(move || {
-                read_loop(reader, &inbox, &video, &encoder);
+                read_loop(reader, &inbox, &video, &encoder, &queue);
                 inbox.closed.store(true, SeqCst);
                 queue.close();
             })?
@@ -73,8 +74,9 @@ impl Threads {
 /// Input and the viewer's reports about lost video are acted on here, not in
 /// the session's loop: every millisecond until a lost frame is repaired is a
 /// millisecond the picture stands still.
-fn read_loop(mut reader: Reader, inbox: &Inbox, video: &Video, encoder: &Encoder) {
+fn read_loop(mut reader: Reader, inbox: &Inbox, video: &Video, encoder: &Encoder, queue: &Arc<Queue>) {
     let mut injector = Injector::new();
+    let clipboard = clipboard::start(queue.clone());
     loop {
         match read_message(&mut reader) {
             Ok(Message::Input(event)) => injector.handle(event),
@@ -97,6 +99,15 @@ fn read_loop(mut reader: Reader, inbox: &Inbox, video: &Video, encoder: &Encoder
                 if video.needs_recovery(from) {
                     encoder.request_recovery();
                 }
+            }
+            Ok(Message::Clipboard { text }) => clipboard.put(text),
+            Ok(Message::RequestClipboard) => clipboard.give(),
+            Ok(Message::WatchClipboard { on }) => {
+                log::info(&format!(
+                    "clipboard: the viewer switched automatic sending {}",
+                    if on { "on" } else { "off" }
+                ));
+                clipboard.watch(on);
             }
             Ok(other) => log::warn(&format!("ignoring a host-to-viewer message from the viewer: {other:?}")),
             Err(error) => {
