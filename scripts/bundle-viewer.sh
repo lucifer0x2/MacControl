@@ -7,6 +7,7 @@ source "$(dirname "$0")/common.sh"
 
 "$ROOT/scripts/bundle-host.sh"
 make_app "$VIEWER_APP" "$ROOT/scripts/viewer/Info.plist" "$ROOT/target/release/macremote-viewer"
+cp "$ICON" "$VIEWER_APP/Contents/Resources/"
 mkdir -p "$VIEWER_APP/Contents/Helpers"
 ditto "$APP" "$VIEWER_APP/Contents/Helpers/MacRemoteHost.app"
 # From the inside out: the outer signature covers the inner one.

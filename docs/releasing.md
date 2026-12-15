@@ -8,6 +8,9 @@ host; its switch "Allow this Mac to be controlled" installs the host to `~/Appli
 1. Change `version` in the root `Cargo.toml` and run `cargo check`, so that `Cargo.lock` follows.
 2. Merge that into `main` and push.
 
+The app's icon is `scripts/viewer/MacControl.icns`, taken as it is. It was drawn on `feat/remote-windows`, whose
+`scripts/viewer/make-icon.sh` draws it anew.
+
 `.github/workflows/release.yml` then tests, builds, and publishes `v<version>` on GitHub. A version
 that has been released already is built but not published again. *Run workflow* on GitHub does the
 same; on another branch it only builds, and the zip is an artifact of the run.
