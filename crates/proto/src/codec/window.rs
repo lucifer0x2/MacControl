@@ -1,7 +1,7 @@
 //! Byte layout of the list of windows and of a window's state.
 
 use super::reader::Reader;
-use super::{DecodeError, T_WINDOWS, T_WINDOW_STATE};
+use super::{DecodeError, T_WINDOWS, T_WINDOW_STATE, T_WINDOW_TITLE};
 use crate::message::Message;
 use crate::window::{Control, Name, Size, ViewOnly, WindowHandle, WindowInfo, WindowState, MAX_NAME_LEN, MAX_WINDOWS};
 
@@ -15,13 +15,18 @@ pub(super) fn take_size(r: &mut Reader<'_>) -> Result<Size, DecodeError> {
     Size::new(width.into(), height.into()).ok_or(DecodeError::BadValue("size"))
 }
 
-fn put_name(name: &Name, out: &mut Vec<u8>) {
+pub(super) fn put_name(name: &Name, out: &mut Vec<u8>) {
     let bytes = name.as_str().as_bytes();
     out.extend((bytes.len() as u16).to_be_bytes());
     out.extend(bytes);
 }
 
-fn take_name(r: &mut Reader<'_>) -> Result<Name, DecodeError> {
+pub(super) fn put_title(title: &Name, out: &mut Vec<u8>) {
+    out.push(T_WINDOW_TITLE);
+    put_name(title, out);
+}
+
+pub(super) fn take_name(r: &mut Reader<'_>) -> Result<Name, DecodeError> {
     let len = r.u16()? as usize;
     if len > MAX_NAME_LEN {
         return Err(DecodeError::BadValue("name length"));
@@ -64,13 +69,7 @@ pub(super) fn put_state(state: &WindowState, out: &mut Vec<u8>) {
     out.extend(state.first_frame.to_be_bytes());
     out.push(match state.control {
         Control::Allowed => 0,
-        Control::ViewOnly(ViewOnly::NoPermission) => 1,
-        Control::ViewOnly(ViewOnly::NotIdentified) => 2,
-        Control::ViewOnly(ViewOnly::Dialog) => 3,
-        Control::ViewOnly(ViewOnly::NotOnScreen) => 4,
-        Control::ViewOnly(ViewOnly::Menu) => 5,
-        Control::ViewOnly(ViewOnly::Behind) => 6,
-        Control::ViewOnly(ViewOnly::Busy) => 7,
+        Control::ViewOnly(why) => view_only_code(why),
     });
     out.push(state.resize.is_some() as u8);
     out.extend(state.resize.iter().flat_map(|request| request.to_be_bytes()));
@@ -84,15 +83,34 @@ pub(super) fn take_state(r: &mut Reader<'_>) -> Result<WindowState, DecodeError>
         first_frame: r.u32()?,
         control: match r.u8()? {
             0 => Control::Allowed,
-            1 => Control::ViewOnly(ViewOnly::NoPermission),
-            2 => Control::ViewOnly(ViewOnly::NotIdentified),
-            3 => Control::ViewOnly(ViewOnly::Dialog),
-            4 => Control::ViewOnly(ViewOnly::NotOnScreen),
-            5 => Control::ViewOnly(ViewOnly::Menu),
-            6 => Control::ViewOnly(ViewOnly::Behind),
-            7 => Control::ViewOnly(ViewOnly::Busy),
-            _ => return Err(DecodeError::BadValue("window control")),
+            code => Control::ViewOnly(take_view_only(code).ok_or(DecodeError::BadValue("window control"))?),
         },
         resize: r.flag("answered resize")?.then(|| r.u32()).transpose()?,
+    })
+}
+
+/// 1 and above: 0 is for what is not view-only.
+pub(super) fn view_only_code(why: ViewOnly) -> u8 {
+    match why {
+        ViewOnly::NoPermission => 1,
+        ViewOnly::NotIdentified => 2,
+        ViewOnly::Dialog => 3,
+        ViewOnly::NotOnScreen => 4,
+        ViewOnly::Menu => 5,
+        ViewOnly::Behind => 6,
+        ViewOnly::Busy => 7,
+    }
+}
+
+pub(super) fn take_view_only(code: u8) -> Option<ViewOnly> {
+    Some(match code {
+        1 => ViewOnly::NoPermission,
+        2 => ViewOnly::NotIdentified,
+        3 => ViewOnly::Dialog,
+        4 => ViewOnly::NotOnScreen,
+        5 => ViewOnly::Menu,
+        6 => ViewOnly::Behind,
+        7 => ViewOnly::Busy,
+        _ => return None,
     })
 }

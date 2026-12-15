@@ -10,9 +10,12 @@ use super::settling::{Settled, Settling};
 use super::teller::Teller;
 use super::video::Video;
 use crate::stage::{Encode, Identity, Points, Seen, Surface};
-use macremote_proto::{Control, Size, ViewKey, ViewOnly, WindowState};
+use macremote_proto::{Control, Message, Name, Size, ViewKey, ViewOnly, WindowState};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// How often the title of an open window is read again.
+const TITLE_EVERY_MS: u64 = 1000;
 
 /// What a look at the window has shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +40,9 @@ pub struct WindowSide {
     on_screen: bool,
     /// What the hands say.
     control: Control,
+    /// The title the viewer was told last, and when to read it again.
+    title: Option<String>,
+    title_due_ms: u64,
 }
 
 impl WindowSide {
@@ -52,6 +58,8 @@ impl WindowSide {
             number: 0,
             on_screen: true,
             control: Control::ViewOnly(ViewOnly::NotIdentified),
+            title: None,
+            title_due_ms: 0,
         }
     }
 
@@ -103,6 +111,8 @@ impl WindowSide {
             }
             // Ends the view, see `Views::take`.
             Report::Closed => {}
+            Report::Menus { request, menus } => self.teller.say(Message::Menus { request, menus }),
+            Report::MenuPressed { request, outcome } => self.teller.say(Message::MenuPressed { request, outcome }),
         }
     }
 
@@ -150,6 +160,19 @@ impl WindowSide {
             self.teller.answer(request);
         }
         look
+    }
+
+    /// Reads the title once a second with `read`, and tells the viewer when it is
+    /// another than told. The first time it is told anyway: the list it was
+    /// opened from may be older. A title that cannot be read changes nothing.
+    pub fn retitle(&mut self, now_ms: u64, read: impl FnOnce() -> Option<String>) {
+        if now_ms < self.title_due_ms {
+            return;
+        }
+        self.title_due_ms = now_ms + TITLE_EVERY_MS;
+        let Some(title) = read().filter(|title| self.title.as_ref() != Some(title)) else { return };
+        self.teller.title(Name::new(&title));
+        self.title = Some(title);
     }
 
     /// Nothing is shown any more but the window's new size, in pictures of

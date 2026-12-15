@@ -39,7 +39,7 @@ written in Rust with our own screen sharing (not VNC).
 | M3 | Login window, nobody logged in | later |
 | M4 | Lid closed without a display, audio, several displays | later |
 | M5 | [Windows and Linux support](tasks/cross-platform.md), starting with a Windows viewer for a Mac host | planned |
-| Remote windows | [Remote Window alongside Desktop](tasks/remote-windows.md), with an independent Desktop switch | P0 to P3 built, tested on one Mac; unlocked-screen and real-pair checks open |
+| Remote windows | [Remote Window alongside Desktop](tasks/remote-windows.md), with an independent Desktop switch | P0 to P3 built, menus in the title bar; tested over loopback and on a virtual Mac; [next](tasks/remote-windows-next.md) |
 
 ## Acceptance criteria
 

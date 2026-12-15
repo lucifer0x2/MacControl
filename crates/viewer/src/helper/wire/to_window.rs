@@ -3,7 +3,9 @@
 use super::reader::{put_name, Reader};
 use super::{put_message, Wire};
 use crate::helper::Cover;
-use macremote_proto::{AppIcon, DecodeError, Message, Name, StopReason, ViewKey, WindowState, MAX_MESSAGE_LEN};
+use macremote_proto::{
+    AppIcon, DecodeError, MenuItem, MenuOutcome, Message, Name, StopReason, ViewKey, WindowState, MAX_MESSAGE_LEN,
+};
 
 const WHO: u8 = 1;
 const TITLE: u8 = 2;
@@ -14,6 +16,7 @@ const SHOW: u8 = 6;
 const CLEAR: u8 = 7;
 const ICON: u8 = 8;
 const STATE: u8 = 9;
+const ABOUT_MENUS: u8 = 10;
 
 /// HEVC has three; an encoder may split them further.
 const MAX_PARAMETER_SETS: usize = 16;
@@ -32,6 +35,10 @@ pub(crate) enum ToWindow {
     Title(Name),
     Icon(AppIcon),
     State(ViewKey, WindowState),
+    /// The host's answer to `FromWindow::ListMenus`.
+    Menus(ViewKey, u32, Vec<MenuItem>),
+    /// The same to `FromWindow::PressMenu`.
+    MenuPressed(ViewKey, u32, MenuOutcome),
     /// Pictures of this view come next, and older ones count no more.
     Await(ViewKey),
     Cover(Cover),
@@ -81,6 +88,14 @@ impl Wire for ToWindow {
                 out.extend_from_slice(icon.png());
             }
             ToWindow::State(key, state) => put_message(STATE, &Message::WindowState(*state).in_view(*key), out),
+            ToWindow::Menus(key, request, menus) => {
+                let message = Message::Menus { request: *request, menus: menus.clone() };
+                put_message(ABOUT_MENUS, &message.in_view(*key), out);
+            }
+            ToWindow::MenuPressed(key, request, outcome) => {
+                let message = Message::MenuPressed { request: *request, outcome: *outcome };
+                put_message(ABOUT_MENUS, &message.in_view(*key), out);
+            }
             ToWindow::Await(key) => {
                 out.push(AWAIT);
                 out.extend_from_slice(&key.prefix());
@@ -147,6 +162,7 @@ impl Wire for ToWindow {
             CLEAR => ToWindow::Clear,
             ICON => return Ok(ToWindow::Icon(AppIcon::new(rest.to_vec())?)),
             STATE => return take_state(rest),
+            ABOUT_MENUS => return take_menus(rest),
             other => return Err(DecodeError::UnknownType(other)),
         };
         r.end(message)
@@ -164,4 +180,15 @@ fn take_state(message: &[u8]) -> Result<ToWindow, DecodeError> {
         }
     }
     Err(DecodeError::BadValue("a message that is not for the window"))
+}
+
+fn take_menus(message: &[u8]) -> Result<ToWindow, DecodeError> {
+    if let Message::View { key, message } = Message::decode(message)? {
+        match *message {
+            Message::Menus { request, menus } => return Ok(ToWindow::Menus(key, request, menus)),
+            Message::MenuPressed { request, outcome } => return Ok(ToWindow::MenuPressed(key, request, outcome)),
+            _ => {}
+        }
+    }
+    Err(DecodeError::BadValue("a message that is not about menus"))
 }

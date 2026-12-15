@@ -1,6 +1,8 @@
 use super::super::*;
 use super::host::{size, started, Host, Shown, Sink, Told, SOON};
-use macremote_proto::{AppIcon, Control, MaxRes, StopReason, ViewOnly, WindowEvent, WindowHandle, WindowInput};
+use macremote_proto::{
+    AppIcon, Control, MaxRes, Name, StopReason, ViewKey, ViewOnly, WindowEvent, WindowHandle, WindowInput,
+};
 use macremote_proto::{WindowState, MAX_ICON_SIDE};
 use std::sync::mpsc::{self, Receiver};
 
@@ -78,6 +80,11 @@ fn a_window_opens_by_its_handle_beside_desktop_and_hears_what_the_host_says() {
     let icon = AppIcon::new(icon()).unwrap();
     host.says(Message::AppIcon(icon.clone()).in_view(key));
     assert_eq!(opened.hears(), WindowNews::Icon(icon));
+    host.says(Message::WindowTitle(Name::new("Renamed.txt")).in_view(key));
+    assert_eq!(opened.hears(), WindowNews::Title(Name::new("Renamed.txt")));
+    let other = ViewKey { generation: key.generation + 1, ..key };
+    host.says(Message::WindowTitle(Name::new("Of another generation")).in_view(other));
+    assert!(opened.news.try_recv().is_err(), "nothing of a generation that is not the window's");
     host.shows(key, 0);
     host.shows(desktop, 0);
     assert_eq!(opened.shown.recv_timeout(SOON), Ok(Shown::Frame(Some(key), 0)));

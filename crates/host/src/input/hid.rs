@@ -4,10 +4,11 @@
 use super::fingers::{Act, Button, Post};
 use crate::log;
 use crate::window::Point;
+use macremote_proto::ScrollPhase;
 use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
-    CGMouseButton, CGScrollEventUnit,
+    CGMouseButton, CGScrollEventUnit, CGScrollPhase,
 };
 
 /// Any letter key (this is A): only whether it gets a character matters.
@@ -54,12 +55,16 @@ impl Hid {
                 let (button, pressed, released, _) = kinds(button);
                 self.mouse(if down { pressed } else { released }, button, at, by, clicks)
             }
-            Act::Scroll { at, dx, dy, precise } => {
+            Act::Scroll { at, dx, dy, precise, phase } => {
                 let unit = if precise { CGScrollEventUnit::Pixel } else { CGScrollEventUnit::Line };
                 let (dx, dy) = (dx.round() as i32, dy.round() as i32);
                 let event = CGEvent::new_scroll_wheel_event2(self.source.as_deref(), unit, 2, dy, dx, 0);
                 if let Some(at) = at {
                     CGEvent::set_location(event.as_deref(), CGPoint { x: at.x, y: at.y });
+                }
+                if let Some(phase) = cg_phase(phase) {
+                    let field = CGEventField::ScrollWheelEventScrollPhase;
+                    CGEvent::set_integer_value_field(event.as_deref(), field, phase.0.into());
                 }
                 event
             }
@@ -93,6 +98,19 @@ impl Post for Hid {
         let now = CGEvent::location(CGEvent::new(None).as_deref());
         Point { x: now.x, y: now.y }
     }
+}
+
+/// The phase of a gesture as CoreGraphics has it. Its momentum is left to this
+/// Mac, which adds it once a gesture has ended.
+fn cg_phase(phase: ScrollPhase) -> Option<CGScrollPhase> {
+    Some(match phase {
+        ScrollPhase::None => return None,
+        ScrollPhase::MayBegin => CGScrollPhase::MayBegin,
+        ScrollPhase::Began => CGScrollPhase::Began,
+        ScrollPhase::Changed => CGScrollPhase::Changed,
+        ScrollPhase::Ended => CGScrollPhase::Ended,
+        ScrollPhase::Cancelled => CGScrollPhase::Cancelled,
+    })
 }
 
 /// CoreGraphics' button, and its events for down, up and dragged.

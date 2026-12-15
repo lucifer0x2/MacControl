@@ -58,6 +58,9 @@ impl Stage for ThisMac {
     fn icon(&self, window: &Identity) -> Option<Vec<u8>> {
         window::icon_of(window.pid)
     }
+    fn title(&self, window: &Identity) -> Option<String> {
+        window::title_of(window)
+    }
 
     fn desktop_hands(&self) -> Box<dyn DesktopHands> {
         Box::new(Injector::new())

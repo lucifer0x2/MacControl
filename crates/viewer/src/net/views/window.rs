@@ -3,7 +3,7 @@
 use super::gate::Gate;
 use super::{OpenWindow, Run, State, Suspension, WindowEnd, WindowNews};
 use crate::net::view::View;
-use macremote_proto::{AppIcon, Size, Source, StopReason, ViewKey, WindowHandle, WindowState};
+use macremote_proto::{AppIcon, Name, Size, Source, StopReason, ViewKey, WindowHandle, WindowState};
 use std::sync::Arc;
 
 pub(super) struct Window {
@@ -137,6 +137,17 @@ impl State {
     pub(super) fn window_icon(&mut self, key: ViewKey, icon: AppIcon) {
         if let Some((_, news)) = self.listening(key) {
             news(WindowNews::Icon(icon));
+        }
+    }
+
+    pub(super) fn window_title(&mut self, key: ViewKey, title: Name) {
+        self.window_news(key, WindowNews::Title(title));
+    }
+
+    /// What the host said about `key`, for whoever shows it; nothing if it is late.
+    pub(super) fn window_news(&mut self, key: ViewKey, said: WindowNews) {
+        if let Some((_, news)) = self.listening(key) {
+            news(said);
         }
     }
 

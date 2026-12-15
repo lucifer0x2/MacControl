@@ -92,6 +92,11 @@ impl Message {
             T_RESIZE_WINDOW => Message::ResizeWindow { request: r.u32()?, points: window::take_size(r)? },
             T_WINDOW_STATE => Message::WindowState(window::take_state(r)?),
             T_APP_ICON => Message::AppIcon(AppIcon::copy_from(r.rest())?),
+            T_WINDOW_TITLE => Message::WindowTitle(window::take_name(r)?),
+            T_LIST_MENUS => Message::ListMenus { request: r.u32()? },
+            T_MENUS => menu::take_menus(r)?,
+            T_PRESS_MENU => menu::take_press(r)?,
+            T_MENU_PRESSED => menu::take_pressed(r)?,
             other => return Err(DecodeError::UnknownType(other)),
         })
     }

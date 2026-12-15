@@ -2,8 +2,10 @@
 //! the input for it.
 
 mod name;
+mod scroll;
 
 pub use name::{Name, MAX_NAME_LEN};
+pub use scroll::ScrollPhase;
 use std::fmt;
 
 /// The most windows one `Message::Windows` lists.
@@ -127,14 +129,14 @@ pub struct WindowInput {
 }
 
 /// Like `InputEvent`, but `x` and `y` are 0..1 across the window's frame, with
-/// the origin at the top left, and scrolling has a position too. Reading one
+/// the origin at the top left, and scrolling has a position and a phase too. Reading one
 /// only makes sure that positions are finite: a drag can leave the window, and
 /// what that means is for the host to decide.
 #[derive(Clone, Copy, PartialEq)]
 pub enum WindowEvent {
     Key { code: u16, down: bool, flags: u32 },
     Pointer { x: f32, y: f32, buttons: u8, clicks: u8 },
-    Scroll { x: f32, y: f32, dx: f32, dy: f32, precise: bool },
+    Scroll { x: f32, y: f32, dx: f32, dy: f32, precise: bool, phase: ScrollPhase },
 }
 
 /// Says nothing of which key it was: that is what the user types.
@@ -145,8 +147,8 @@ impl fmt::Debug for WindowEvent {
             WindowEvent::Pointer { x, y, buttons, clicks } => {
                 write!(f, "Pointer({x}, {y}, buttons {buttons:#b}, clicks {clicks})")
             }
-            WindowEvent::Scroll { x, y, dx, dy, precise } => {
-                write!(f, "Scroll({x}, {y}, by {dx}, {dy}, precise {precise})")
+            WindowEvent::Scroll { x, y, dx, dy, precise, phase } => {
+                write!(f, "Scroll({x}, {y}, by {dx}, {dy}, precise {precise}, {phase:?})")
             }
         }
     }

@@ -57,6 +57,14 @@ impl fmt::Debug for Message {
             Message::ResizeWindow { request, points } => show!(f, "ResizeWindow", request, points),
             Message::WindowState(state) => state.fmt(f),
             Message::AppIcon(icon) => icon.fmt(f),
+            Message::WindowTitle(title) => f.debug_tuple("WindowTitle").field(title).finish(),
+            Message::ListMenus { request } => show!(f, "ListMenus", request),
+            Message::PressMenu { request, path, title } => show!(f, "PressMenu", request, path, title),
+            Message::Menus { request, menus } => {
+                let items = &crate::menu::MenuItem::count(menus);
+                show!(f, "Menus", request, items)
+            }
+            Message::MenuPressed { request, outcome } => show!(f, "MenuPressed", request, outcome),
         }
     }
 }

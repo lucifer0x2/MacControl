@@ -4,6 +4,7 @@ use super::{in_points, Geometry, Moment, OneWindow, AT_MOST};
 use crate::input::fingers::Post;
 use crate::window::aim::{self, Target};
 use crate::window::{Desktop, Point, Rect, Refusal, Size};
+use macremote_proto::ScrollPhase;
 use std::time::Duration;
 
 /// What the positions of a drag count in: the window as it was in the geometry
@@ -80,21 +81,32 @@ impl<D: Desktop, P: Post> OneWindow<D, P> {
         }
     }
 
+    /// Scrolling that begins brings a covered window to the front, as a press
+    /// does; what goes on with a gesture is only checked. Its end is a release.
     pub(super) fn scroll(
         &mut self,
         geometry: u32,
         (x, y): (f32, f32),
         by: (f32, f32),
         precise: bool,
+        phase: ScrollPhase,
+        moment: Moment,
     ) -> Result<(), Refusal> {
+        if phase.ends() {
+            self.fingers.end_scroll(phase);
+            return Ok(());
+        }
         let at = if self.fingers.buttons() != 0 {
             self.dragged_to(geometry, (x, y))?
-        } else if is_inside(x, y) {
-            aim::pointer(&self.target()?, geometry, x, y, &self.desktop)?.at
-        } else {
+        } else if !is_inside(x, y) {
             return Err(Refusal::Nonsense);
+        } else if matches!(phase, ScrollPhase::Began | ScrollPhase::None) {
+            // It may have changed while it waited.
+            self.waiting(moment.until, || aim::press(&self.target()?, geometry, x, y, &self.desktop))?.at
+        } else {
+            aim::pointer(&self.target()?, geometry, x, y, &self.desktop)?.at
         };
-        self.fingers.scroll_at(at, by.0, by.1, precise);
+        self.fingers.scroll_at(at, by.0, by.1, precise, phase);
         Ok(())
     }
 

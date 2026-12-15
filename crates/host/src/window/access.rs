@@ -4,7 +4,9 @@
 use super::ax::{self, Element, Trouble};
 use super::geometry::{Rect, Size};
 use super::handle::Identity;
+use super::menus;
 use super::server::Shown;
+use macremote_proto::MenuItem;
 
 /// Why there is no Accessibility window to go with one of the window server's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,16 @@ pub enum Focus {
     /// A sheet on it or a dialog keeps the user from working in it.
     Dialog,
     OtherWindow,
+}
+
+/// Where typed keys go now, seen from one window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeysGo {
+    ToWindow,
+    /// A menu of its app is open and has them.
+    ToMenu,
+    ToOtherWindow,
+    ToOtherApp,
 }
 
 /// An app's window, for the thread that found it.
@@ -84,18 +96,66 @@ impl Access {
         Ok(false)
     }
 
+    /// Where keys go, as `focused` says (see `focused_element`), which is of this
+    /// window's app. Where it does not say which window it is in, the app's
+    /// window with the focus counts.
+    pub fn keys_go(&self, focused: &Element) -> Result<KeysGo, Trouble> {
+        // What has just lost the focus may be gone by now.
+        let role = match focused.text("AXRole") {
+            Ok(role) => role,
+            Err(Trouble::Nothing) => String::new(),
+            Err(Trouble::Gone) => return Ok(KeysGo::ToOtherWindow),
+            Err(trouble) => return Err(trouble),
+        };
+        if role.starts_with("AXMenu") {
+            return Ok(KeysGo::ToMenu);
+        }
+        let window = if role == "AXWindow" { Ok(focused.clone()) } else { focused.element("AXWindow") };
+        match window {
+            Ok(window) if window == self.window => Ok(KeysGo::ToWindow),
+            Ok(_) | Err(Trouble::Gone) => Ok(KeysGo::ToOtherWindow),
+            Err(Trouble::Nothing) => self.keys_go_by_window(),
+            Err(trouble) => Err(trouble),
+        }
+    }
+
+    /// Where keys go if this window's app has them: to its window with the focus.
+    pub fn keys_go_by_window(&self) -> Result<KeysGo, Trouble> {
+        match self.app.element("AXFocusedWindow") {
+            Ok(focused) if focused == self.window => Ok(KeysGo::ToWindow),
+            Ok(_) | Err(Trouble::Nothing) => Ok(KeysGo::ToOtherWindow),
+            Err(trouble) => Err(trouble),
+        }
+    }
+
     /// Asks for the window to come to the front and to get the keyboard. That
     /// this happened has to be looked at: macOS may refuse or take its time.
     pub fn raise(&self) -> Result<(), Trouble> {
         // Not every window can be the main one.
         let _ = self.window.set_flag("AXMain", true);
-        self.window.perform("AXRaise")?;
+        // Nor does every app raise its windows when asked: System Settings says
+        // that it cannot. As the main one the window still comes forward with
+        // its app.
+        match self.window.perform("AXRaise") {
+            Ok(()) | Err(Trouble::Nothing) => {}
+            Err(trouble) => return Err(trouble),
+        }
         self.app.set_flag("AXFrontmost", true)
     }
 
     /// What the app says about full screen, to compare with `eligible`.
     pub fn is_full_screen(&self) -> Result<bool, Trouble> {
         self.window.flag("AXFullScreen")
+    }
+
+    /// The menus of the window's app.
+    pub fn menus(&self) -> Result<Vec<MenuItem>, Trouble> {
+        menus::read(&self.app)
+    }
+
+    /// Chooses an item in them, see `menus::press`.
+    pub fn press_menu(&self, path: &[u16], title: &str) -> Result<bool, Trouble> {
+        menus::press(&self.app, path, title)
     }
 
     /// Whether the window is not on screen because it is minimised.
@@ -133,6 +193,18 @@ pub fn keyboard() -> Result<Option<i32>, Trouble> {
     let Some(system) = Element::system() else { return Ok(None) };
     match system.element("AXFocusedApplication") {
         Ok(app) => Ok(app.pid()),
+        Err(Trouble::Nothing | Trouble::Gone) => Ok(None),
+        Err(trouble) => Err(trouble),
+    }
+}
+
+/// What has the keyboard's focus now: an element of the app that keys go to,
+/// and of an open menu while there is one. Asked of the system, and answered
+/// by that app, in one question.
+pub fn focused_element() -> Result<Option<Element>, Trouble> {
+    let Some(system) = Element::system() else { return Ok(None) };
+    match system.element("AXFocusedUIElement") {
+        Ok(element) => Ok(Some(element)),
         Err(Trouble::Nothing | Trouble::Gone) => Ok(None),
         Err(trouble) => Err(trouble),
     }

@@ -1,7 +1,7 @@
 //! A Mac made of plain data: two windows of an editor on the same spot and one
 //! of another app elsewhere. It can change at any question.
 
-use super::access::{Focus, Unmatched};
+use super::access::{Focus, KeysGo, Unmatched};
 use super::ax::Trouble;
 use super::desktop::Desktop;
 use super::geometry::{Point, Rect, Size};
@@ -9,6 +9,7 @@ use super::handle::Identity;
 use super::process::Started;
 use super::server::{menu_layer, Shown};
 use super::silence::Silence;
+use macremote_proto::MenuItem;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -114,7 +115,8 @@ impl World {
 
     /// The window that a key typed now arrives in.
     pub fn typed(&self) -> Option<u32> {
-        if self.windows.iter().any(|shown| shown.id == MENU) && self.keyboard == Some(EDITOR) {
+        // A menu has the keys of the app it belongs to.
+        if self.windows.iter().any(|shown| shown.id == MENU && Some(shown.pid) == self.keyboard) {
             return Some(MENU);
         }
         self.keyboard.and_then(|pid| self.focused.get(&pid).copied())
@@ -149,6 +151,9 @@ pub struct Fake {
     /// What the app says about a window that is not on screen.
     pub still_has: Option<bool>,
     pub silence: Silence,
+    /// The app's menus, and the paths of the items chosen in them.
+    pub menus: Vec<MenuItem>,
+    pub chosen: RefCell<Vec<Vec<u16>>>,
 }
 
 impl Fake {
@@ -166,6 +171,8 @@ impl Fake {
             hangs: (Duration::ZERO, Duration::ZERO),
             still_has: None,
             silence: Silence::default(),
+            menus: Vec::new(),
+            chosen: RefCell::default(),
         }
     }
 
@@ -258,8 +265,29 @@ impl Desktop for Fake {
     fn keyboard(&self) -> Option<i32> {
         self.ask(|world| world.keyboard)
     }
+    fn keys_go_to(&self, window: &Identity) -> Result<KeysGo, Unmatched> {
+        self.ask_app(window.pid, |world| match world.trouble {
+            Some(trouble) => Err(trouble),
+            _ if world.keyboard != Some(window.pid) => Ok(KeysGo::ToOtherApp),
+            _ if world.typed() == Some(MENU) => Ok(KeysGo::ToMenu),
+            _ if world.dialog || world.typed() != Some(window.window) => Ok(KeysGo::ToOtherWindow),
+            _ if !world.windows.iter().any(|shown| shown.id == window.window) => Ok(KeysGo::ToOtherWindow),
+            _ => Ok(KeysGo::ToWindow),
+        })?
+    }
     fn still_has(&self, _: &Identity) -> Option<bool> {
         self.still_has
+    }
+    fn menus(&self, window: &Identity) -> Result<Vec<MenuItem>, Unmatched> {
+        Ok(self.ask_app(window.pid, |_| self.menus.clone())?)
+    }
+    fn press_menu(&self, window: &Identity, path: &[u16], title: &str) -> Result<bool, Unmatched> {
+        let item = MenuItem::at(&self.menus, path).filter(|item| item.items.is_empty());
+        let there = self.ask_app(window.pid, |_| item.is_some_and(|item| item.title.as_str() == title))?;
+        if there {
+            self.chosen.borrow_mut().push(path.to_vec());
+        }
+        Ok(there)
     }
     fn is_menu(&self, popup: &Shown) -> bool {
         self.ask(|_| popup.id == MENU)

@@ -7,7 +7,7 @@
 
 use super::standby::Paused;
 use super::views::Configs;
-use super::{Link, Session, Ui};
+use super::{Desktop, Link, Session, Ui};
 use macremote_proto::video::{self, Assembler, Event, Timing};
 use macremote_proto::{read_message, Message, OLDEST_HOST_VERSION, PROTOCOL_VERSION, VIEWS_SINCE};
 use macremote_transport::Datagrams;
@@ -54,8 +54,14 @@ impl Link {
                     }
                     if !views {
                         ui.hello(width, height);
-                    } else if locked {
-                        self.views_locked(true);
+                    } else {
+                        if locked {
+                            self.views_locked(true);
+                        }
+                        // Another display, while Desktop's view goes on.
+                        if self.desktop() == Desktop::On {
+                            ui.hello(width, height);
+                        }
                     }
                     ui.connected(true);
                 }

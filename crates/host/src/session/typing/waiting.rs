@@ -4,7 +4,7 @@
 //! further.
 
 use super::{Event, Happened, Typed};
-use macremote_proto::{ViewKey, WindowEvent, WindowInput};
+use macremote_proto::{ScrollPhase, ViewKey, WindowEvent, WindowInput};
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -20,9 +20,8 @@ pub struct Waiting {
 enum Joins {
     /// A pointer event that leaves the buttons as they were.
     Move,
-    Scroll {
-        precise: bool,
-    },
+    /// Scrolling that goes on, not where a gesture begins or ends.
+    Scroll { precise: bool, phase: ScrollPhase },
 }
 
 impl Waiting {
@@ -58,7 +57,7 @@ impl Waiting {
                 let as_before = self.buttons.replace((*view, buttons)) == Some((*view, buttons));
                 (as_before && clicks == 0).then_some(Joins::Move)
             }
-            WindowEvent::Scroll { precise, .. } => Some(Joins::Scroll { precise }),
+            WindowEvent::Scroll { precise, phase, .. } => phase.goes_on().then_some(Joins::Scroll { precise, phase }),
             WindowEvent::Key { .. } => None,
         }
     }
@@ -121,7 +120,7 @@ mod tests {
     #[test]
     fn everything_else_stays_where_it_was() {
         let key = WindowEvent::Key { code: 1, down: true, flags: 0 };
-        let scroll = WindowEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: 1.0, precise: true };
+        let scroll = WindowEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: 1.0, precise: true, phase: ScrollPhase::None };
         let events = [
             pointer(0, 0, 0),
             pointer(1, 0, 0),
@@ -145,7 +144,8 @@ mod tests {
     #[test]
     fn scrolling_is_added_up_at_the_newest_place_and_precise_apart_from_lines() {
         let mut waiting = Waiting::default();
-        let scroll = |x: f32, dy, precise| WindowEvent::Scroll { x, y: 0.0, dx: 1.0, dy, precise };
+        let scroll =
+            |x: f32, dy, precise| WindowEvent::Scroll { x, y: 0.0, dx: 1.0, dy, precise, phase: ScrollPhase::None };
         for (x, dy, precise) in [(0.1, 3.0, true), (0.2, 4.0, true), (0.3, -1.0, true), (0.4, 2.0, false)] {
             waiting.push(happened(WINDOW, 0, scroll(x, dy, precise)));
         }
@@ -159,6 +159,40 @@ mod tests {
             }
         }
         assert_eq!(scrolls, [(0.3, 3.0, 6.0, true), (0.4, 1.0, 2.0, false), (0.5, 1.0, 7.0, false)]);
+    }
+
+    #[test]
+    fn a_gesture_begins_and_ends_by_itself() {
+        let mut waiting = Waiting::default();
+        let phases = [
+            ScrollPhase::Began,
+            ScrollPhase::Changed,
+            ScrollPhase::Changed,
+            ScrollPhase::Changed,
+            ScrollPhase::Ended,
+            ScrollPhase::MayBegin,
+            ScrollPhase::Cancelled,
+            ScrollPhase::None,
+        ];
+        for phase in phases {
+            let event = WindowEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: 1.0, precise: true, phase };
+            waiting.push(happened(WINDOW, 0, event));
+        }
+        let mut left = Vec::new();
+        while let Some(Typed::Event(Happened { event: Event::Window(input), .. })) = waiting.pop() {
+            if let WindowEvent::Scroll { dy, phase, .. } = input.event {
+                left.push((phase, dy));
+            }
+        }
+        let expected = [
+            (ScrollPhase::Began, 1.0),
+            (ScrollPhase::Changed, 3.0),
+            (ScrollPhase::Ended, 1.0),
+            (ScrollPhase::MayBegin, 1.0),
+            (ScrollPhase::Cancelled, 1.0),
+            (ScrollPhase::None, 1.0),
+        ];
+        assert_eq!(left, expected);
     }
 
     #[test]

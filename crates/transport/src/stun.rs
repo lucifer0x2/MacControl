@@ -23,6 +23,21 @@ pub const DEFAULT_SERVERS: [&str; 6] = [
     "stun.l.google.com:3478",
 ];
 
+/// Reads `HOST:PORT,HOST:PORT...`, the servers of a test network that has
+/// its own (`--stun`). Two at least, as classifying a NAT takes two answers.
+pub fn parse_servers(text: &str) -> Result<Vec<String>, String> {
+    let servers: Vec<String> = text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+    if let Some(wrong) = servers.iter().find(|server| {
+        server.rsplit_once(':').is_none_or(|(host, port)| host.is_empty() || port.parse::<u16>().is_err())
+    }) {
+        return Err(format!("--stun: {wrong} is not HOST:PORT"));
+    }
+    if servers.len() < 2 {
+        return Err("--stun needs two STUN servers or more, separated by commas".to_string());
+    }
+    Ok(servers)
+}
+
 pub fn binding_request(id: TransactionId) -> [u8; HEADER_LEN] {
     let mut packet = [0u8; HEADER_LEN];
     packet[0..2].copy_from_slice(&BINDING_REQUEST.to_be_bytes());
@@ -137,6 +152,16 @@ mod tests {
     fn the_answer_for_tests_reads_back() {
         let mapped = "127.0.0.1:40000".parse().unwrap();
         assert_eq!(parse_response(&binding_success(ID, mapped)), Some((ID, mapped)));
+    }
+
+    #[test]
+    fn servers_are_read_from_a_list() {
+        let read = parse_servers("203.0.113.1:3479, 203.0.113.2:3479,").unwrap();
+        assert_eq!(read, ["203.0.113.1:3479", "203.0.113.2:3479"]);
+        assert_eq!(parse_servers("stun.example:3478,stun.example:53").unwrap().len(), 2);
+        for wrong in ["203.0.113.1:3479", "", "203.0.113.1,203.0.113.2:3479", "a:1,:2", "a:1,b:70000"] {
+            assert!(parse_servers(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

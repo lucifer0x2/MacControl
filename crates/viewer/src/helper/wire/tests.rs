@@ -2,7 +2,7 @@ use super::*;
 use crate::display::ShowError;
 use crate::helper::Cover;
 use macremote_proto::{
-    AppIcon, Control, Name, Size, StopReason, ViewKey, ViewOnly, WindowEvent, WindowInput, WindowState,
+    AppIcon, Control, Name, ScrollPhase, Size, StopReason, ViewKey, ViewOnly, WindowEvent, WindowInput, WindowState,
 };
 
 const KEY: ViewKey = ViewKey { view: 3, generation: 9 };
@@ -65,7 +65,7 @@ fn from_window() -> Vec<FromWindow> {
         FromWindow::Closed,
         input(WindowEvent::Key { code: 12, down: true, flags: 1 << 20 }),
         input(WindowEvent::Pointer { x: 0.25, y: 1.0, buttons: 1, clicks: 2 }),
-        input(WindowEvent::Scroll { x: 0.5, y: 0.5, dx: -1.0, dy: 3.5, precise: true }),
+        input(WindowEvent::Scroll { x: 0.5, y: 0.5, dx: -1.0, dy: 3.5, precise: true, phase: ScrollPhase::Began }),
         FromWindow::Resize { key: KEY, request: 4, points: size(640, 480) },
     ];
     let outcomes = [

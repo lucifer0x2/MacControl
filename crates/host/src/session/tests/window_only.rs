@@ -3,7 +3,7 @@
 use super::viewer::Got;
 use super::*;
 use crate::stage::Points;
-use macremote_proto::{Control, Size, ViewOnly, WindowHandle};
+use macremote_proto::{Control, Name, Size, ViewOnly, WindowHandle};
 
 fn no_desktop(session: &Session) {
     assert_eq!(session.monitor.view(0), None, "the desktop was never started");
@@ -208,5 +208,26 @@ fn a_window_in_full_screen_is_not_opened_and_one_that_goes_there_stays_open() {
         _ => None,
     });
     session.viewer.frames(view(1, 1), 2);
+    session.end();
+}
+
+#[test]
+fn the_title_of_an_open_window_follows_the_hosts_and_is_told_once() {
+    let mut session = Session::with_views(mac(), VideoMode::Stream);
+    let key = session.start_window(LETTER, view(1, 1));
+    let told = |session: &mut Session, wanted: &str| {
+        let wanted = Message::WindowTitle(Name::new(wanted));
+        session.viewer.message("the title", |about, message| (about == Some(key) && *message == wanted).then_some(()))
+    };
+    // As it is now, which the list it was opened from may no longer say.
+    told(&mut session, &format!("Window {LETTER}"));
+    session.mac.with(|world| world.windows.get_mut(&LETTER).unwrap().title = Some("Bản nháp — đã sửa".into()));
+    told(&mut session, "Bản nháp — đã sửa");
+    session.viewer.watch(Duration::from_millis(2500));
+    let titles = |session: &Session| {
+        let titles = session.viewer.log.iter().filter(|got| matches!(got, Got::Message(_, Message::WindowTitle(_))));
+        titles.count()
+    };
+    assert_eq!(titles(&session), 2, "nothing more while it stays");
     session.end();
 }

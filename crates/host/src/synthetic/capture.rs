@@ -31,13 +31,14 @@ impl Found for Capturing {
     }
 
     fn start(self: Box<Self>, config: CaptureConfig, sink: PictureSink) -> Result<Box<dyn Captured>, Problem> {
-        let run = {
+        let (run, takes) = {
             let mut world = self.world.lock().unwrap();
             world.surface(self.source)?;
+            let takes = world.starting_takes;
             let source = world.source(self.source);
             source.begun += 1;
             source.running += 1;
-            source.begun
+            (source.begun, takes)
         };
         let Capturing { world, source, .. } = *self;
         let (config, given_up) = (Mutex::new(config), AtomicBool::new(false));
@@ -47,6 +48,7 @@ impl Found for Capturing {
             .name("synthetic".into())
             .spawn(move || drawing.draw(&sink))
             .map_err(|error| Problem::Failed(error.to_string()))?;
+        std::thread::sleep(takes);
         Ok(Box::new(Handle(running)))
     }
 }

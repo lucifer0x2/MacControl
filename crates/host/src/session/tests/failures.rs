@@ -157,3 +157,19 @@ fn a_delay_in_one_view_lowers_the_bitrate_of_all() {
     });
     session.end();
 }
+
+#[test]
+fn a_window_that_stands_still_from_its_first_picture_is_not_captured_again() {
+    let mac = mac();
+    mac.with(|world| {
+        world.source(LETTER).still = true;
+        world.starting_takes = Duration::from_millis(100);
+    });
+    let mut session = Session::with_views(mac, VideoMode::Stream);
+    let key = session.start_window(LETTER, view(1, 1));
+    session.viewer.frame(key);
+    // Longer than a capture may take for its first picture.
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(session.mac.with(|world| world.source(LETTER).begun), 1, "its first picture came in time");
+    session.end();
+}

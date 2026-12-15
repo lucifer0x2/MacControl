@@ -63,7 +63,7 @@ fn what_a_busy_app_held_up_for_too_long_is_not_done_but_what_is_held_is_let_go()
     test.key(1, false);
     test.key(3, true);
     test.key(3, false);
-    test.window(WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 5.0, precise: true });
+    test.window(WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 5.0, precise: true, phase: ScrollPhase::None });
     test.pointer(0.6, 0, 1); // lets go
     test.pointer(0.7, LEFT, 1); // a press that is too late
     test.pointer(0.8, LEFT, 0); // and the drag after it
@@ -121,7 +121,7 @@ fn a_click_does_not_wait_behind_scrolling_and_none_of_that_is_lost() {
     let test = Test::new(|| Fake::slow(World::new(), Duration::from_millis(30)));
     test.typing.focus(Some(WINDOW));
     for _ in 0..240 {
-        test.window(WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 3.0, precise: true });
+        test.window(WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 3.0, precise: true, phase: ScrollPhase::None });
         std::thread::sleep(Duration::from_micros(8333));
     }
     let clicked = Instant::now();

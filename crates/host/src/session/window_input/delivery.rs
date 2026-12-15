@@ -149,7 +149,7 @@ impl<D: Desktop, N: PostNumbered, L: Logs> Trial<D, N, L> {
         let left = macremote_proto::buttons::LEFT;
         let key = |down| WindowEvent::Key { code: KEY, down, flags: 0 };
         let pointer = |buttons, clicks| WindowEvent::Pointer { x, y, buttons, clicks };
-        let scroll = WindowEvent::Scroll { x, y, dx: 0.0, dy: 1.0, precise: true };
+        let scroll = WindowEvent::Scroll { x, y, dx: 0.0, dy: 1.0, precise: true, phase: ScrollPhase::None };
         for event in [key(true), key(false), pointer(0, 0), pointer(left, 1), pointer(0, 1), scroll] {
             self.post(event)?;
         }

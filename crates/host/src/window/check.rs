@@ -40,14 +40,17 @@ pub fn run(rest: &[String]) -> Result<(), String> {
     let started = process::started(pid).ok_or("the test app ended")?;
     server::connect(MainThreadMarker::new().ok_or("not on the main thread")?);
     if logs == [OUT_OF_SIGHT] {
-        let mac = Mac::new();
-        let targets: Vec<Target> =
-            of(pid).iter().filter(|window| window.layer == 0).map(|window| target(window, started)).collect();
-        // So that it knows them by the time they go.
-        for target in &targets {
+        // One each, as in a session: a `Mac` knows the window it found last.
+        let targets: Vec<(Target, Mac)> = of(pid)
+            .iter()
+            .filter(|window| window.layer == 0)
+            .map(|window| (target(window, started), Mac::new()))
+            .collect();
+        // So that they know them by the time they go.
+        for (target, mac) in &targets {
             println!("window {}: {:?}", target.identity.window, mac.focus(&target.identity, false));
         }
-        out_of_sight(&targets, &mac);
+        out_of_sight(&targets);
         return Ok(());
     }
     if !logs.is_empty() {
@@ -103,11 +106,11 @@ fn heights() {
 /// What tells a window that its app has closed and kept from one that is only
 /// out of sight: `window-check.sh` closes, minimises and hides windows meanwhile,
 /// and leaves one on another Space.
-fn out_of_sight(targets: &[Target], mac: &Mac) {
+fn out_of_sight(targets: &[(Target, Mac)]) {
     println!("\nwaiting for windows to go out of sight");
     let began = Instant::now();
     while began.elapsed() < OUT_OF_SIGHT_WITHIN {
-        for target in targets {
+        for (target, mac) in targets {
             let window = target.identity;
             let seen = ThisMac.look_at(&window);
             if !matches!(seen, Seen::OnScreen(_)) {

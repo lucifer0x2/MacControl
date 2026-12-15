@@ -93,6 +93,8 @@ impl Window {
             FromWindow::Focus(on) => Some(Event::Focus(on)),
             FromWindow::Input(key, input) => Some(Event::Input(key, input)),
             FromWindow::Resize { key, request, points } => Some(Event::Resize { key, request, points }),
+            FromWindow::ListMenus { key, request } => Some(Event::ListMenus { key, request }),
+            FromWindow::PressMenu { key, request, path, title } => Some(Event::PressMenu { key, request, path, title }),
             FromWindow::Answer { .. } | FromWindow::Closed => None,
         };
         self.out.take().into_iter().filter_map(read).collect()

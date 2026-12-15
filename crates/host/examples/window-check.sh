@@ -16,6 +16,11 @@
 # of them and a second test app take the focus again and again and the Mac is
 # busy. The pointer moves and clicks by itself meanwhile: leave mouse and
 # keyboard alone. It ends at the first event that is not where it should be.
+# STEAL_MS and THIEF_MS set how often the focus is taken (default 37 and 211;
+# 0 for never).
+#
+# On a Mac without Rust, give it a test app built elsewhere:
+#   TEST_WINDOWS=path/to/test_windows window-check.sh path/to/MacRemoteHost.app
 set -euo pipefail
 host="${1:?usage: window-check.sh path/to/MacRemoteHost.app [--deliver]}"
 mode="${2:-}"
@@ -24,6 +29,8 @@ root="$(cd "$(dirname "$0")/../../.." && pwd)"
 work="$(mktemp -d)"
 started=()
 finish() {
+  # KEEP_LOGS=folder keeps what the test apps saw.
+  if [[ -n "${KEEP_LOGS:-}" ]]; then cp "$work"/*.out "$KEEP_LOGS"/ 2>/dev/null || true; fi
   if ((${#started[@]})); then
     kill "${started[@]}" 2>/dev/null || true
     wait "${started[@]}" 2>/dev/null || true
@@ -32,13 +39,17 @@ finish() {
 }
 trap finish EXIT
 
-(cd "$root" && cargo build --release --locked -p macremote-host --example test_windows)
+test_windows="${TEST_WINDOWS:-}"
+if [[ -z "$test_windows" ]]; then
+  (cd "$root" && cargo build --release --locked -p macremote-host --example test_windows)
+  test_windows="$root/target/release/examples/test_windows"
+fi
 
 # start NAME same|apart FD: a test app that reads its commands from FD and
 # writes to NAME.out; its pid is in $app.
 start() {
   mkfifo "$work/$1"
-  "$root/target/release/examples/test_windows" "$2" <"$work/$1" >"$work/$1.out" &
+  "$test_windows" "$2" <"$work/$1" >"$work/$1.out" &
   app=$!
   started+=("$app")
   eval "exec $3>\"\$work/$1\""
@@ -62,8 +73,11 @@ if [[ "$mode" == --deliver ]]; then
   start thief same 4
   start target same 3
   for _ in $(seq "$(sysctl -n hw.ncpu)"); do yes >/dev/null & started+=("$!"); done
-  echo "steal 2 37" >&3
-  echo "steal 1 211" >&4
+  # How often the target's other window and the second app take the focus,
+  # in ms; 0 for never.
+  steal() { if [[ "$2" == 0 ]]; then echo "steal 0 0"; else echo "steal $1 $2"; fi; }
+  steal 2 "${STEAL_MS:-37}" >&3
+  steal 1 "${THIEF_MS:-211}" >&4
   run "$app" "$work/target.out" "$work/thief.out"
   echo "steal 0 0" >&3
   echo "steal 0 0" >&4

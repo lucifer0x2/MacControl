@@ -10,7 +10,7 @@
 //! those it is asked whether to go on, and at the very end once more whether
 //! the event is still wanted, which takes no time.
 
-use super::access::Focus;
+use super::access::{Focus, KeysGo};
 use super::desktop::Desktop;
 use super::geometry::{Point, Rect, Size};
 use super::handle::{Identity, Standing};
@@ -69,9 +69,15 @@ fn takes_keys(window: &Identity, also_into_a_menu: bool, desktop: &impl Desktop)
     if focus == Focus::OtherWindow {
         return Err(Refusal::OtherWindow);
     }
-    // Last, as the user changes apps more often than anything else.
-    if desktop.keyboard() != Some(window.pid) {
-        return Err(Refusal::OtherApp);
+    // Last, and in one question, where a key goes now: the user changes apps
+    // more often than anything else, and a window of the same app or a menu
+    // may have taken the keys since the app was asked above.
+    match desktop.keys_go_to(window)? {
+        KeysGo::ToWindow => {}
+        KeysGo::ToMenu if also_into_a_menu => {}
+        KeysGo::ToMenu => return Err(Refusal::Menu),
+        KeysGo::ToOtherWindow => return Err(Refusal::OtherWindow),
+        KeysGo::ToOtherApp => return Err(Refusal::OtherApp),
     }
     wanted(desktop)
 }
@@ -226,10 +232,12 @@ impl Place {
     }
 
     /// Whether a click at `at` would go to the window. The last question before
-    /// a pointer event.
+    /// a pointer event: where the window server does not say, the order of the
+    /// windows as it is then.
     fn in_front(&self, at: Point, desktop: &impl Desktop) -> Result<(), Refusal> {
         unlocked(desktop)?;
-        if desktop.hit(at).or_else(|| self.frontmost(at)) == Some(self.window.id) {
+        let front = desktop.hit(at).or_else(|| frontmost(&desktop.down_to(self.window.id), at));
+        if front == Some(self.window.id) {
             wanted(desktop)
         } else if self.has_menu(desktop) {
             Err(Refusal::Menu)
@@ -237,15 +245,15 @@ impl Place {
             Err(Refusal::Covered)
         }
     }
+}
 
-    /// The window in front at `at`, going by the order alone: everything counts
-    /// that is not entirely see-through. This takes overlays that let clicks
-    /// through for a cover, so it is only for when the window server does not say.
-    fn frontmost(&self, at: Point) -> Option<u32> {
-        let visible = |shown: &&Shown| shown.alpha > 0.0 && shown.layer != cursor_layer();
-        let all = self.in_front.iter().chain([&self.window]);
-        all.filter(visible).find(|shown| shown.bounds.contains(at)).map(|shown| shown.id)
-    }
+/// The window in front at `at` of `windows`, front to back, going by the order
+/// alone: everything counts that is not entirely see-through. This takes
+/// overlays that let clicks through for a cover, so it is only for when the
+/// window server does not say.
+fn frontmost(windows: &[Shown], at: Point) -> Option<u32> {
+    let visible = |shown: &&Shown| shown.alpha > 0.0 && shown.layer != cursor_layer();
+    windows.iter().filter(visible).find(|shown| shown.bounds.contains(at)).map(|shown| shown.id)
 }
 
 #[cfg(test)]

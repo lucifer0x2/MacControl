@@ -11,6 +11,7 @@ mod hands;
 mod identity;
 pub(crate) mod keys;
 mod menu;
+mod menubar;
 mod name;
 #[doc(hidden)]
 pub mod offscreen;

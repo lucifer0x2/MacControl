@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod display;
+pub mod headless;
 pub mod helper;
 pub mod icon;
 pub mod launch;

@@ -57,6 +57,12 @@ impl WindowHands for Noting {
     fn look(&mut self) {
         self.note(Did::Look(self.0));
     }
+    fn menus(&mut self, request: u32) {
+        (self.2)(Report::Menus { request, menus: Vec::new() });
+    }
+    fn press_menu(&mut self, request: u32, _path: &[u16], _title: &str) {
+        (self.2)(Report::MenuPressed { request, outcome: macremote_proto::MenuOutcome::Changed });
+    }
 }
 
 struct Test {
@@ -185,6 +191,22 @@ fn closing_a_view_does_not_wait_for_a_paste_into_another() {
             break;
         }
     }
+}
+
+#[test]
+fn closing_a_view_in_the_back_drops_what_still_waits_for_it() {
+    let test = Test::with_both();
+    test.typing.focus(Some(DESKTOP));
+    test.coming.announced();
+    test.press(DESKTOP, 9, COMMAND);
+    std::thread::sleep(SHORT);
+    test.typing.resize(WINDOW, 7, Size::new(5, 5).unwrap());
+    test.typing.close(WINDOW);
+    test.coming.done(test.coming.received().unwrap());
+    assert_eq!(test.next(), Did::Key(DESKTOP, 9));
+    std::thread::sleep(SHORT);
+    let after: Vec<Did> = test.doing.try_iter().collect();
+    assert!(!after.contains(&Did::Resize(WINDOW, 7)), "the window was resized after it was closed: {after:?}");
 }
 
 #[test]

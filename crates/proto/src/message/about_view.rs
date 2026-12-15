@@ -35,7 +35,15 @@ impl Message {
     pub(crate) fn is_about_a_window(&self) -> bool {
         matches!(
             self,
-            Message::WindowInput(_) | Message::ResizeWindow { .. } | Message::WindowState(_) | Message::AppIcon(_)
+            Message::WindowInput(_)
+                | Message::ResizeWindow { .. }
+                | Message::WindowState(_)
+                | Message::AppIcon(_)
+                | Message::WindowTitle(_)
+                | Message::ListMenus { .. }
+                | Message::PressMenu { .. }
+                | Message::Menus { .. }
+                | Message::MenuPressed { .. }
         )
     }
 }

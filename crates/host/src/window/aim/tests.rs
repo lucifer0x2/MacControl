@@ -294,7 +294,8 @@ fn a_change_during_the_check_is_seen_up_to_the_last_question() {
     // And if it did not, the one before would.
     assert_eq!(questions(|world| world.locked = true, &typed), (5, vec![5]));
     assert_eq!(questions(|world| world.locked = true, &clicked), (5, vec![5]));
-    // Going to another window of the same app is asked about before both: a key
-    // there does less harm than one on the lock screen.
-    assert_eq!(questions(|world| world.raise(DRAFT), &typed), (5, vec![4, 5]));
+    // Nor does another window of the same app or an open menu get a key: the last
+    // question is where keys go, whatever has them.
+    assert_eq!(questions(|world| world.raise(DRAFT), &typed), (5, vec![]));
+    assert_eq!(questions(World::open_menu, &typed), (5, vec![]));
 }

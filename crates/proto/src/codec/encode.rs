@@ -135,6 +135,11 @@ impl Message {
                 out.push(T_APP_ICON);
                 out.extend(icon.png());
             }
+            Message::WindowTitle(title) => window::put_title(title, out),
+            Message::ListMenus { request } => menu::put_list(*request, out),
+            Message::Menus { request, menus } => menu::put_menus(*request, menus, out),
+            Message::PressMenu { request, path, title } => menu::put_press(*request, path, title, out),
+            Message::MenuPressed { request, outcome } => menu::put_pressed(*request, *outcome, out),
         }
     }
 }

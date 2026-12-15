@@ -239,4 +239,10 @@ impl WindowHands for Fitting {
     fn look(&mut self) {
         self.0.look();
     }
+    fn menus(&mut self, request: u32) {
+        self.0.menus(request);
+    }
+    fn press_menu(&mut self, request: u32, path: &[u16], title: &str) {
+        self.0.press_menu(request, path, title);
+    }
 }

@@ -8,7 +8,7 @@ use macremote_host::session::hands::WindowHands;
 use macremote_host::session::window_input::{Act, OneWindow, Post};
 use macremote_host::stage::{CurrentGeometry, Identity, Points, Reports};
 use macremote_host::synthetic::SyntheticMac;
-use macremote_host::window::{Desktop, Focus, Mac, Point, Rect, Shown, Size, Started, Unmatched};
+use macremote_host::window::{Desktop, Focus, KeysGo, Mac, Point, Rect, Shown, Size, Started, Unmatched};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -191,6 +191,14 @@ impl Desktop for Desk {
     }
     fn keyboard(&self) -> Option<i32> {
         Some(self.state().keyboard)
+    }
+    fn keys_go_to(&self, window: &Identity) -> Result<KeysGo, Unmatched> {
+        self.answer();
+        Ok(match self.typed_into() {
+            _ if self.state().keyboard != own_pid() => KeysGo::ToOtherApp,
+            Some(front) if front == window.window && !self.state().dialog => KeysGo::ToWindow,
+            _ => KeysGo::ToOtherWindow,
+        })
     }
     fn is_menu(&self, _popup: &Shown) -> bool {
         false

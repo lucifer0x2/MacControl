@@ -13,7 +13,8 @@ struct Session {
 
 fn connected(desktop: bool) -> Session {
     let opener = Opener::default();
-    let start = Start { peer: None, remote_command: "none".into(), keep_cursor: false, desktop };
+    let start =
+        Start { peer: None, remote_command: "none".into(), keep_cursor: false, desktop, transport: Default::default() };
     let app = App::new(start, Box::new(opener.clone()));
     app.resize(760.0, 560.0);
     let (dial, dialled) = loopback(Views::Offered);

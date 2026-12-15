@@ -1,35 +1,43 @@
 //! How long to go on asking apps about a window. They answer when they like, and
 //! what an answer was wanted for may be over by then.
 
-use super::access::{Focus, Unmatched};
+use super::access::{Focus, KeysGo, Unmatched};
 use super::desktop::Desktop;
 use super::geometry::{Point, Rect, Size};
 use super::handle::Identity;
 use super::process::Started;
 use super::refusal::Refusal;
 use super::server::Shown;
+use macremote_proto::MenuItem;
 use std::cell::RefCell;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Whether what is being done for the viewer still counts: only as long as the
-/// stretch lasts that it belongs to. Costs nothing to ask.
+/// stretch lasts that it belongs to, and the view it is for is open. Costs
+/// nothing to ask.
 #[derive(Debug, Clone)]
 pub struct Wanted {
     stretch: Arc<AtomicU64>,
     of: u64,
+    open: Option<Arc<AtomicBool>>,
 }
 
 impl Wanted {
     /// While `stretch` is `of`.
     pub fn during(stretch: &Arc<AtomicU64>, of: u64) -> Wanted {
-        Wanted { stretch: stretch.clone(), of }
+        Wanted { stretch: stretch.clone(), of, open: None }
+    }
+
+    /// And while `open` says so.
+    pub fn while_open(self, open: &Arc<AtomicBool>) -> Wanted {
+        Wanted { open: Some(open.clone()), ..self }
     }
 
     pub fn still(&self) -> bool {
-        self.stretch.load(SeqCst) == self.of
+        self.stretch.load(SeqCst) == self.of && self.open.as_ref().is_none_or(|open| open.load(SeqCst))
     }
 }
 
@@ -115,6 +123,9 @@ impl<D: Desktop> Desktop for Limited<D> {
     fn focus(&self, window: &Identity, sheet_possible: bool) -> Result<Focus, Unmatched> {
         self.desktop.focus(window, sheet_possible)
     }
+    fn keys_go_to(&self, window: &Identity) -> Result<KeysGo, Unmatched> {
+        self.desktop.keys_go_to(window)
+    }
     fn keyboard(&self) -> Option<i32> {
         self.desktop.keyboard()
     }
@@ -123,6 +134,12 @@ impl<D: Desktop> Desktop for Limited<D> {
     }
     fn still_has(&self, window: &Identity) -> Option<bool> {
         self.desktop.still_has(window)
+    }
+    fn menus(&self, window: &Identity) -> Result<Vec<MenuItem>, Unmatched> {
+        self.desktop.menus(window)
+    }
+    fn press_menu(&self, window: &Identity, path: &[u16], title: &str) -> Result<bool, Unmatched> {
+        self.desktop.press_menu(window, path, title)
     }
     fn main_display(&self) -> Rect {
         self.desktop.main_display()
@@ -159,5 +176,14 @@ mod tests {
         limited.allow(&Wanted::during(&stretch, 3), Duration::from_millis(500));
         stretch.store(4, SeqCst);
         assert_eq!(limited.go_on(), Err(Refusal::Unwanted));
+    }
+
+    #[test]
+    fn what_is_done_for_a_view_ends_with_it() {
+        let (stretch, open) = (Arc::new(AtomicU64::new(3)), Arc::new(AtomicBool::new(true)));
+        let wanted = Wanted::during(&stretch, 3).while_open(&open);
+        assert!(wanted.still());
+        open.store(false, SeqCst);
+        assert!(!wanted.still() && Wanted::during(&stretch, 3).still(), "the stretch goes on");
     }
 }

@@ -7,13 +7,14 @@ use super::blank::{empty_window, picture_layer, FIRST_SIZE};
 use super::fit::Fit;
 use super::gate::Situation;
 use super::identity::Identity;
+use super::menubar::TitleMenus;
 use super::overlay::Overlay;
 use super::view::RemoteView;
 use super::words::words;
 use super::{menu, name, Voice};
 use crate::helper::FromWindow;
 use crate::icon;
-use macremote_proto::Control;
+use macremote_proto::{Control, MenuItem, MenuOutcome, ViewKey};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send, sel, MainThreadMarker, MainThreadOnly};
@@ -37,6 +38,8 @@ pub(super) struct Ui {
     /// It has had a size of the host's window.
     placed: Cell<bool>,
     covers: Cell<(u16, u16)>,
+    /// Those of the host's app, in the title bar.
+    menus: Retained<TitleMenus>,
 }
 
 impl Ui {
@@ -55,6 +58,8 @@ impl Ui {
         let overlay = Overlay::new(mtm, &content);
         window.setContentView(Some(&content));
         window.makeFirstResponder(Some(&view));
+        let menus = TitleMenus::new(mtm, voice.clone());
+        window.addTitlebarAccessoryViewController(&menus.accessory());
         Ui {
             window,
             layer,
@@ -68,6 +73,7 @@ impl Ui {
             opened: Cell::default(),
             placed: Cell::default(),
             covers: Cell::default(),
+            menus,
         }
     }
 
@@ -131,6 +137,7 @@ impl Ui {
     pub fn follow(&self, situation: Situation) {
         self.situation.set(situation);
         self.view.set_situation(situation);
+        self.menus.follow(situation.state.map(|(key, _)| key));
         self.look_again();
         let Some((key, state)) = situation.state else { return };
         if situation.can_be_resized() {
@@ -152,12 +159,23 @@ impl Ui {
         self.overlay.text()
     }
 
+    /// The host's answer about its app's menus.
+    pub fn take_menus(&self, key: ViewKey, request: u32, menus: Vec<MenuItem>) {
+        self.menus.take(key, request, menus);
+    }
+
+    pub fn menu_pressed(&self, key: ViewKey, outcome: MenuOutcome) {
+        self.menus.pressed(key, outcome);
+    }
+
     pub fn focus(&self, on: bool) {
         match on {
             true => self.view.begin_anew(),
             false => self.view.let_go(),
         }
         self.voice.say(FromWindow::Focus(on));
+        // After the focus, which a choice waits for.
+        self.menus.focus(on);
     }
 
     pub fn can_close_on_host(&self) -> bool {

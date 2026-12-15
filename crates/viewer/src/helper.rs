@@ -19,7 +19,7 @@ pub(crate) use wire::{FromWindow, Label, ToWindow, Wire};
 
 use crate::launch::Helper;
 use line::{Line, Patience};
-use macremote_proto::{AppIcon, Name, Size, StopReason, ViewKey, WindowInput, WindowState};
+use macremote_proto::{AppIcon, MenuItem, MenuOutcome, Name, Size, StopReason, ViewKey, WindowInput, WindowState};
 use std::sync::Arc;
 
 /// What a window is called when it opens.
@@ -49,6 +49,10 @@ pub enum Event {
     Input(ViewKey, WindowInput),
     /// The user has resized the window; the host is asked to do the same.
     Resize { key: ViewKey, request: u32, points: Size },
+    /// The window wants the menus of the host's app.
+    ListMenus { key: ViewKey, request: u32 },
+    /// The user chose an item of them.
+    PressMenu { key: ViewKey, request: u32, path: Vec<u16>, title: Name },
     /// The picture can be this many pixels large.
     Covers { width: u16, height: u16 },
     /// The user works in this window, or no longer does. By then it has let go
@@ -120,6 +124,14 @@ impl LocalWindow {
 
     pub fn set_icon(&self, icon: AppIcon) {
         self.0.say(ToWindow::Icon(icon));
+    }
+
+    pub fn set_menus(&self, key: ViewKey, request: u32, menus: Vec<MenuItem>) {
+        self.0.say(ToWindow::Menus(key, request, menus));
+    }
+
+    pub fn menu_pressed(&self, key: ViewKey, request: u32, outcome: MenuOutcome) {
+        self.0.say(ToWindow::MenuPressed(key, request, outcome));
     }
 
     /// Pictures of this view are about to come: call it before asking the host

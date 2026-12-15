@@ -54,6 +54,11 @@ pub trait Stage: Send + Sync + 'static {
     }
     /// The icon of the window's app, as a PNG.
     fn icon(&self, window: &Identity) -> Option<Vec<u8>>;
+    /// The window's title as a list would give it; `None` while it has none or
+    /// it cannot be read. Asked about once a second while the window is open.
+    fn title(&self, _window: &Identity) -> Option<String> {
+        None
+    }
 
     /// Called on the session's input thread, where what it returns stays.
     fn desktop_hands(&self) -> Box<dyn DesktopHands>;

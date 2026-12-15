@@ -4,7 +4,13 @@ use super::*;
 
 pub fn the_window_shows_what_there_is_to_use() {
     let opener = Opener::default();
-    let start = Start { peer: None, remote_command: "none".into(), keep_cursor: false, desktop: true };
+    let start = Start {
+        peer: None,
+        remote_command: "none".into(),
+        keep_cursor: false,
+        desktop: true,
+        transport: Default::default(),
+    };
     let app = App::new(start, Box::new(opener.clone()));
     app.resize(760.0, 560.0);
     let item = |title: &str, enabled, on| Item { title: title.into(), enabled, on };

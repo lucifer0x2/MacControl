@@ -2,7 +2,7 @@
 //! the little that is done to one. A trait, so that the rules in `aim` can be
 //! tried on windows that move, close and lose the focus at the worst moment.
 
-use super::access::{self, Access, Focus, Unmatched};
+use super::access::{self, Access, Focus, KeysGo, Unmatched};
 use super::ax::{self, Trouble};
 use super::geometry::{Point, Rect, Size};
 use super::handle::Identity;
@@ -12,6 +12,7 @@ use super::refusal::Refusal;
 use super::server::{self, Shown};
 use super::silence::{Silence, SYSTEM};
 use crate::lock;
+use macremote_proto::MenuItem;
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,9 @@ pub trait Desktop {
     fn focus(&self, window: &Identity, sheet_possible: bool) -> Result<Focus, Unmatched>;
     /// The process that typed keys go to, if that can be told.
     fn keyboard(&self) -> Option<i32>;
+    /// Where a key typed now would go, in one question: the app and its window
+    /// with the focus, or an open menu.
+    fn keys_go_to(&self, window: &Identity) -> Result<KeysGo, Unmatched>;
     /// Whether a window on the level of menus is one, see `access::is_menu`.
     fn is_menu(&self, popup: &Shown) -> bool;
     fn main_display(&self) -> Rect;
@@ -38,6 +42,16 @@ pub trait Desktop {
     /// The time since some moment in the past.
     fn now(&self) -> Duration;
     fn wait(&self, time: Duration);
+
+    /// The menus of the window's app, see `menus::read`.
+    fn menus(&self, _window: &Identity) -> Result<Vec<MenuItem>, Unmatched> {
+        Ok(Vec::new())
+    }
+    /// Chooses the item at `path` in them if it still has `title`, see
+    /// `menus::press`; `false` if it is not there as it was.
+    fn press_menu(&self, _window: &Identity, _path: &[u16], _title: &str) -> Result<bool, Unmatched> {
+        Ok(false)
+    }
 
     /// Whether a window that is not on screen is only out of sight: minimised,
     /// hidden with its app or on another Space. `None` if that cannot be told.
@@ -138,6 +152,24 @@ impl Desktop for Mac {
     }
     fn keyboard(&self) -> Option<i32> {
         self.ask(SYSTEM, access::keyboard).ok().flatten()
+    }
+    fn keys_go_to(&self, window: &Identity) -> Result<KeysGo, Unmatched> {
+        // Whose silence it is if it does not answer.
+        if self.keyboard() != Some(window.pid) {
+            return Ok(KeysGo::ToOtherApp);
+        }
+        // The answer that counts, and then only what follows from it.
+        match self.ask(window.pid, access::focused_element)? {
+            Some(focused) if focused.pid() != Some(window.pid) => Ok(KeysGo::ToOtherApp),
+            Some(focused) => self.with(window, |access| access.keys_go(&focused)),
+            None => self.with(window, Access::keys_go_by_window),
+        }
+    }
+    fn menus(&self, window: &Identity) -> Result<Vec<MenuItem>, Unmatched> {
+        self.with(window, Access::menus)
+    }
+    fn press_menu(&self, window: &Identity, path: &[u16], title: &str) -> Result<bool, Unmatched> {
+        self.with(window, |access| access.press_menu(path, title))
     }
     fn is_menu(&self, popup: &Shown) -> bool {
         // Taken for one when the app does not say.

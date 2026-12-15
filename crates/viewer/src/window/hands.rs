@@ -3,7 +3,7 @@
 //! only where the picture is.
 
 use super::keys::COMMAND_KEY;
-use macremote_proto::{Control, WindowEvent};
+use macremote_proto::{Control, ScrollPhase, WindowEvent};
 
 const RIGHT_COMMAND_KEY: u16 = 54;
 const CAPS_LOCK_KEY: u16 = 57;
@@ -34,6 +34,8 @@ pub(super) struct Hands {
     modifiers: Vec<u16>,
     buttons: u8,
     at: (f32, f32),
+    /// Where a gesture of scrolling went last that has not ended.
+    scrolling: Option<(f32, f32)>,
 }
 
 impl Hands {
@@ -96,10 +98,30 @@ impl Hands {
         })
     }
 
-    pub fn scroll(&self, at: Spot, (dx, dy): (f32, f32), precise: bool, taken: bool) -> Option<WindowEvent> {
+    /// The end of a gesture goes to the host if the gesture did, as a release
+    /// does, and where the gesture went last.
+    pub fn scroll(
+        &mut self,
+        at: Spot,
+        (dx, dy): (f32, f32),
+        precise: bool,
+        phase: ScrollPhase,
+        taken: bool,
+    ) -> Option<WindowEvent> {
+        if phase.ends() {
+            let (x, y) = self.scrolling.take()?;
+            return Some(WindowEvent::Scroll { x, y, dx: 0.0, dy: 0.0, precise, phase });
+        }
+        // Where a gesture begins it says so before anything moves.
+        let any = (dx, dy) != (0.0, 0.0) || !phase.goes_on();
+        if !(taken && any && (self.buttons != 0 || at.inside())) {
+            return None;
+        }
         let (x, y) = at.clamped();
-        let any = (dx, dy) != (0.0, 0.0);
-        (taken && any && (self.buttons != 0 || at.inside())).then_some(WindowEvent::Scroll { x, y, dx, dy, precise })
+        if phase != ScrollPhase::None {
+            self.scrolling = Some((x, y));
+        }
+        Some(WindowEvent::Scroll { x, y, dx, dy, precise, phase })
     }
 
     /// Releases what the window no longer takes, all of it without `control`. The
@@ -112,9 +134,15 @@ impl Hands {
         if control != Some(Control::Allowed) {
             events.extend(released(&mut self.modifiers, 0));
         }
-        if self.buttons != 0 && !control.is_some_and(Control::takes_pointer) {
-            self.buttons = 0;
-            events.push(self.pointer(1));
+        if !control.is_some_and(Control::takes_pointer) {
+            if self.buttons != 0 {
+                self.buttons = 0;
+                events.push(self.pointer(1));
+            }
+            if let Some((x, y)) = self.scrolling.take() {
+                let phase = ScrollPhase::Cancelled;
+                events.push(WindowEvent::Scroll { x, y, dx: 0.0, dy: 0.0, precise: true, phase });
+            }
         }
         events
     }

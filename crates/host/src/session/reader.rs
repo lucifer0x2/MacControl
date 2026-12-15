@@ -133,6 +133,8 @@ impl Views {
             Message::Input(event) => _ = self.typing.input(key, Event::Desktop(event)),
             Message::WindowInput(input) => _ = self.typing.input(key, Event::Window(input)),
             Message::ResizeWindow { request, points } => self.typing.resize(key, request, points),
+            Message::ListMenus { request } => self.typing.list_menus(key, request),
+            Message::PressMenu { request, path, title } => self.typing.press_menu(key, request, path, title),
             other => return remote.take(other),
         }
         None

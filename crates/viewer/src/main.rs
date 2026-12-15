@@ -1,17 +1,13 @@
 //! MacControl viewer: shows the host's screen in a window and sends it input.
 
-use macremote_proto::InputEvent;
 use macremote_viewer::app;
-use macremote_viewer::display::DecodeCheck;
-use macremote_viewer::net::{self, check_peer, Link, Route, DEFAULT_REMOTE_COMMAND};
-use std::sync::Arc;
+use macremote_viewer::headless::{self, Plan, Scroll};
+use macremote_viewer::net::{check_peer, Route, DEFAULT_REMOTE_COMMAND};
 use std::time::Duration;
 
-/// Long enough for the path to be open.
-const NUDGE_AFTER: Duration = Duration::from_secs(10);
-const WIGGLE_EVERY: Duration = Duration::from_millis(16);
 const USAGE: &str = "usage: macremote-viewer [--peer USER@HOST] [--remote-command CMD] [--keep-cursor] [--no-desktop]
-                        [--headless SECONDS [--wiggle]]
+                        [--stun HOST:PORT,HOST:PORT]
+                        [--headless SECONDS [--wiggle] [--window NAME [--scroll X,Y,N] [--keys N] [--toggles N]]]
 
   --peer            ssh destination of the host Mac (or set MACREMOTE_PEER).
                     Without it the window asks for one.
@@ -21,12 +17,26 @@ const USAGE: &str = "usage: macremote-viewer [--peer USER@HOST] [--remote-comman
   --no-desktop      start with Remote Desktop switched off: with the host's
                     windows to pick from, or if --headless without any picture.
                     Needs a host that can show single windows
+  --stun            these STUN servers instead of the public ones, for a
+                    test network that has its own (two at least; the host
+                    needs the same with its own --stun)
   --headless        no window: receive for this many seconds, print the status
                     line every five, then exit (for measurements). Frames are
                     decoded but not shown. After ten seconds it moves the
                     host's pointer to mid-screen once.
   --wiggle          with --headless: from then on keep the host's pointer
-                    circling there, so that a still screen produces frames";
+                    circling there, so that a still screen produces frames
+  --window          with --headless: open the first of the host's windows
+                    whose app or title has NAME in it, and say how soon its
+                    first picture came. Exits with 1 if anything went wrong
+  --toggles         with --window: switch Desktop on and off N times while
+                    the window is open, and check that the window goes on
+                    and that Desktop sends nothing once it is off
+  --scroll          with --window: one gesture of scrolling at X,Y (0..1 from
+                    the window's top left) of N steps of ten points, down the
+                    page for N > 0 and up for N < 0, before any keys
+  --keys            with --window: click once into the middle of the window,
+                    then type the key A N times, before any toggles";
 
 fn main() {
     let mut peer = std::env::var("MACREMOTE_PEER").ok();
@@ -35,6 +45,11 @@ fn main() {
     let mut headless = None;
     let mut wiggle = false;
     let mut desktop = true;
+    let mut window = None;
+    let mut toggles = 0;
+    let mut keys = 0;
+    let mut scroll = None;
+    let mut transport = macremote_transport::Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| usage_error(&format!("{arg} needs a value")));
@@ -44,9 +59,20 @@ fn main() {
             "--keep-cursor" => keep_cursor = true,
             "--wiggle" => wiggle = true,
             "--no-desktop" => desktop = false,
+            "--stun" => {
+                transport.path.stun_servers =
+                    macremote_transport::parse_stun_servers(&value()).unwrap_or_else(|problem| usage_error(&problem));
+            }
             "--headless" => {
                 let seconds = value().parse::<u64>().unwrap_or_else(|_| usage_error("--headless needs seconds"));
                 headless = Some(Duration::from_secs(seconds));
+            }
+            "--window" => window = Some(value()).filter(|name| !name.is_empty()),
+            "--toggles" => toggles = value().parse().unwrap_or_else(|_| usage_error("--toggles needs a number")),
+            "--keys" => keys = value().parse().unwrap_or_else(|_| usage_error("--keys needs a number")),
+            "--scroll" => {
+                let parsed = Scroll::parse(&value()).unwrap_or_else(|| usage_error("--scroll needs X,Y,N"));
+                scroll = Some(parsed);
             }
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -56,53 +82,21 @@ fn main() {
         }
     }
     let peer = peer.map(|peer| check_peer(&peer).unwrap_or_else(|problem| usage_error(problem)));
-    match headless {
-        Some(duration) => {
-            let peer = peer.unwrap_or_else(|| usage_error("--headless needs --peer"));
-            let route = Route { peer, remote_command, options: Default::default() };
-            let link = Link::new();
-            link.start(Some(Box::new(DecodeCheck::default())), Arc::new(Headless));
-            link.set_desktop(desktop);
-            link.set_desktop_focused(true);
-            link.connect(route, true);
-            // One harmless input event, so the host's log shows whether
-            // input arrives: the pointer goes to the middle of its screen.
-            std::thread::sleep(NUDGE_AFTER.min(duration));
-            let pointer = |x: f32, y: f32| InputEvent::Pointer { x, y, buttons: 0, clicks: 0 };
-            link.desktop_input(pointer(0.5, 0.5));
-            let rest = duration.saturating_sub(NUDGE_AFTER);
-            let started = std::time::Instant::now();
-            while wiggle && started.elapsed() < rest {
-                let angle = started.elapsed().as_secs_f32() * 4.0;
-                link.desktop_input(pointer(0.5 + 0.05 * angle.cos(), 0.5 + 0.08 * angle.sin()));
-                std::thread::sleep(WIGGLE_EVERY);
-            }
-            std::thread::sleep(rest.saturating_sub(started.elapsed()));
-            eprintln!("summary: {}", link.summary());
-            link.close();
+    let Some(duration) = headless else {
+        if window.is_some() || toggles > 0 || keys > 0 || scroll.is_some() {
+            usage_error("--window, --scroll, --toggles and --keys need --headless");
         }
-        None => app::run(app::Start { peer, remote_command, keep_cursor, desktop }),
+        return app::run(app::Start { peer, remote_command, keep_cursor, desktop, transport });
+    };
+    if (toggles > 0 || keys > 0 || scroll.is_some()) && window.is_none() {
+        usage_error("--scroll, --toggles and --keys need --window");
     }
-}
-
-/// The status line already goes to standard error every five seconds.
-struct Headless;
-
-impl net::Ui for Headless {
-    fn hello(&self, width: u32, height: u32) {
-        eprintln!("host display {width}x{height}");
-    }
-    fn status(&self, _text: String) {}
-    fn connected(&self, connected: bool) {
-        eprintln!("{}", if connected { "connected" } else { "disconnected" });
-    }
-    fn failed(&self, error: String) {
-        eprintln!("gave up: {error}");
-    }
-    /// ssh has already printed the address.
-    fn sign_in(&self, _url: &str) {}
-    fn views_missing(&self) {
-        eprintln!("gave up: the host can only be used with its desktop");
+    let peer = peer.unwrap_or_else(|| usage_error("--headless needs --peer"));
+    let route = Route { peer, remote_command, options: transport };
+    let plan = Plan { route, duration, desktop, wiggle, window, toggles, keys, scroll };
+    if let Err(problem) = headless::run(plan) {
+        eprintln!("failed: {problem}");
+        std::process::exit(1);
     }
 }
 

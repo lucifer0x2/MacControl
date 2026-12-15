@@ -40,6 +40,7 @@ pub use frames::{FrameEvent, FrameLane, FrameReceiver, FrameStreams, Sent};
 pub use path::PathOptions;
 pub use quic::Tuning;
 pub use signal::Channel;
+pub use stun::parse_servers as parse_stun_servers;
 pub use views::{Views, ViewsMissing};
 
 use path::Side;

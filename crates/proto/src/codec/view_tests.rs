@@ -5,8 +5,8 @@ use crate::icon::{tests::png, AppIcon, MAX_ICON_LEN};
 use crate::message::{Feedback, InputEvent, MaxRes};
 use crate::view::{Source, StartView, StopReason, ViewKey};
 use crate::window::{
-    Control, Name, Size, ViewOnly, WindowEvent, WindowHandle, WindowInfo, WindowInput, WindowState, MAX_NAME_LEN,
-    MAX_WINDOWS,
+    Control, Name, ScrollPhase, Size, ViewOnly, WindowEvent, WindowHandle, WindowInfo, WindowInput, WindowState,
+    MAX_NAME_LEN, MAX_WINDOWS,
 };
 
 const DESKTOP: ViewKey = ViewKey { view: 0, generation: 9 };
@@ -41,7 +41,7 @@ fn pointer(x: f32, buttons: u8) -> Message {
 }
 
 fn scroll(x: f32, y: f32) -> Message {
-    let event = WindowEvent::Scroll { x, y, dx: -1.0, dy: 2.5, precise: true };
+    let event = WindowEvent::Scroll { x, y, dx: -1.0, dy: 2.5, precise: true, phase: ScrollPhase::Changed };
     Message::WindowInput(WindowInput { geometry: 4, event })
 }
 
@@ -87,6 +87,12 @@ fn about_a_window() -> Vec<Message> {
         state(Control::ViewOnly(ViewOnly::Busy), None),
         Message::ResizeWindow { request: 5, points: size(1, 16_384) },
         Message::AppIcon(AppIcon::new(png(128, 128, 50)).unwrap()),
+        Message::WindowTitle(Name::new("Bản nháp — đã sửa")),
+        Message::WindowTitle(Name::new("")),
+        Message::ListMenus { request: 3 },
+        Message::PressMenu { request: 4, path: vec![2, 1], title: Name::new("Save") },
+        Message::Menus { request: 3, menus: Vec::new() },
+        Message::MenuPressed { request: 4, outcome: crate::menu::MenuOutcome::Done },
         Message::WindowInput(WindowInput {
             geometry: 4,
             event: WindowEvent::Key { code: 13, down: true, flags: 1 << 20 },
@@ -208,11 +214,18 @@ fn positions_and_distances_have_to_be_finite() {
         assert_eq!(decoded(&pointer(bad, 0).in_view(WINDOW)), Err(DecodeError::BadValue("pointer x")));
         assert_eq!(decoded(&scroll(bad, 0.0).in_view(WINDOW)), Err(DecodeError::BadValue("scroll x")));
         assert_eq!(decoded(&scroll(0.0, bad).in_view(WINDOW)), Err(DecodeError::BadValue("scroll y")));
-        let event = WindowEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: bad, precise: false };
+        let event = WindowEvent::Scroll { x: 0.0, y: 0.0, dx: 0.0, dy: bad, precise: false, phase: ScrollPhase::None };
         let message = Message::WindowInput(WindowInput { geometry: 0, event }).in_view(WINDOW);
         assert_eq!(decoded(&message), Err(DecodeError::BadValue("scroll dy")));
     }
     assert_eq!(decoded(&pointer(0.0, 8).in_view(WINDOW)), Err(DecodeError::BadValue("pointer buttons")));
+}
+
+#[test]
+fn a_scroll_is_in_a_known_phase() {
+    let message = scroll(0.5, 0.5).in_view(WINDOW);
+    let last = message.encode().len() - 5;
+    assert_eq!(changed(message, last, 6), Err(DecodeError::BadValue("scroll phase")));
 }
 
 /// Changes one byte of a message; `at` counts from its type.

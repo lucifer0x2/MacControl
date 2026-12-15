@@ -46,10 +46,16 @@ fn the_size_the_host_could_do_instead_is_taken_on() {
 }
 
 #[test]
-fn a_refusal_brings_the_old_size_back() {
+fn a_window_that_cannot_grow_there_keeps_its_size_here() {
     let mut fit = open();
     assert_eq!(fit.resized((1000.0, 700.0), true, ROOM), Outcome::Ask(1, size(1000, 700)));
-    assert_eq!(fit.told(VIEW, size(800, 600), Some(1), ROOM), Some((800.0, 600.0)));
+    assert_eq!(fit.told(VIEW, size(800, 600), Some(1), ROOM), None, "refused: the picture is fitted in");
+    // Zoomed to fill this screen, larger than the other one.
+    assert_eq!(fit.resized((1500.0, 900.0), true, ROOM), Outcome::Ask(2, size(1500, 900)));
+    assert_eq!(fit.told(VIEW, size(1440, 850), Some(2), ROOM), None, "as much as there is room for");
+    assert_eq!(fit.resized((1500.0, 900.0), true, ROOM), Outcome::Nothing, "and nothing asked again");
+    // What the window does by itself there is followed here.
+    assert_eq!(fit.told(VIEW, size(700, 500), None, ROOM), Some((700.0, 500.0)));
 }
 
 #[test]

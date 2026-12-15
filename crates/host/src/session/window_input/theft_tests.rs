@@ -1,6 +1,7 @@
 //! Somebody else uses the Mac at the same time: other windows take the keyboard,
 //! cover the target or take its place between any two questions, and now and
-//! then between the last one and the delivery.
+//! then between the last one and the delivery. Only that gap may let an event
+//! astray: the last question sees everything that came before it.
 
 use super::*;
 use crate::input::fingers::{Act, Post};
@@ -36,8 +37,13 @@ fn disturb(world: &mut World, dice: &Dice) {
         2 => world.raise(CHAT),
         3 if !covered => world.cover(),
         4 => world.close(LETTER),
-        // The same numbers, another process.
-        5 => drop(world.started.insert(EDITOR, Started::at(99)).is_some()),
+        // Another process with the same number. The windows of the one before
+        // went with it: the window server does not give their numbers again.
+        5 => {
+            world.started.insert(EDITOR, Started::at(99));
+            world.windows.retain(|shown| shown.pid != EDITOR);
+            world.focused.remove(&EDITOR);
+        }
         6 => {
             world.locked = true;
             world.keyboard = Some(OTHER);
@@ -53,7 +59,7 @@ struct Seen {
     posted: usize,
     /// The change came after the last question.
     in_the_gap: usize,
-    /// One question had been answered, and the next was still being asked.
+    /// The change came before the last question, which did not see it.
     between_questions: usize,
     keys: Vec<u16>,
     buttons: usize,
@@ -115,14 +121,6 @@ impl Post for Witness {
             seen.in_the_gap += 1;
         } else {
             assert!(self.disturbed.get(), "nothing had changed since it was checked: {act:?}");
-            let world = self.world.borrow();
-            assert!(!world.locked, "the screen was locked at the last question: {act:?}");
-            let elsewhere = |at| world.clicked(at) != Some(LETTER);
-            if let Act::Move { at, .. } | Act::Button { at, .. } | Act::Scroll { at: Some(at), .. } = *act {
-                assert!(!elsewhere(at), "another window was there at the last question: {act:?}");
-            } else {
-                assert_eq!(world.keyboard, Some(EDITOR), "another app had the keyboard at the last question");
-            }
             seen.between_questions += 1;
         }
     }
@@ -137,7 +135,7 @@ fn any_event(dice: &Dice) -> WindowEvent {
     match dice.roll(6) {
         0 | 1 => WindowEvent::Key { code, down: true, flags: 0 },
         2 => WindowEvent::Key { code, down: false, flags: 0 },
-        3 => WindowEvent::Scroll { x: place(), y: place(), dx: 0.0, dy: 1.0, precise: true },
+        3 => WindowEvent::Scroll { x: place(), y: place(), dx: 0.0, dy: 1.0, precise: true, phase: ScrollPhase::None },
         _ => {
             let buttons = [0, 0, LEFT, LEFT, RIGHT, LEFT | RIGHT][dice.roll(6) as usize];
             WindowEvent::Pointer { x: place(), y: place(), buttons, clicks: dice.roll(2) as u8 }
@@ -194,4 +192,5 @@ fn whatever_others_do_meanwhile_only_the_gap_after_the_check_lets_an_event_astra
         seen.posted, seen.in_the_gap, seen.between_questions
     );
     assert!(seen.posted > EVENTS / 10 && seen.in_the_gap > 0, "the test tries too little");
+    assert_eq!(seen.between_questions, 0, "a change before the last question was not seen");
 }

@@ -151,6 +151,11 @@ impl Pipeline {
     /// Starts the capture that `Picture` has found the source of.
     pub fn begin(&mut self, target: Target) {
         self.take(target);
+        // From before the capture can hand on its first picture, which may come
+        // before the session hears that it has begun.
+        if let Some(expected) = self.expected() {
+            expected.begun(self.context.now_ms());
+        }
         self.video.shipping.counts.capture();
         self.picture.begin(self.config(&target));
     }

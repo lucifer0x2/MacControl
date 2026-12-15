@@ -46,6 +46,8 @@ pub(super) struct Ui {
     pub opener: Box<dyn WindowOpener>,
     /// What ssh runs on the host, for every address typed.
     pub remote_command: String,
+    /// What the connection to every address typed starts from.
+    pub transport: macremote_transport::Options,
     /// Leave this Mac's cursor visible over the video.
     pub keep_cursor: bool,
     /// The host that was chosen, connected or not.

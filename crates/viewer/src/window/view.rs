@@ -2,6 +2,7 @@
 //! host's window.
 
 mod keyboard;
+mod scrolling;
 
 use super::gate::Situation;
 use super::hands::{Hands, Spot};
@@ -105,10 +106,11 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
+            let Some(phase) = scrolling::phase(event) else { return };
             let Some(at) = self.spot(event) else { return };
             let by = (event.scrollingDeltaX() as f32, event.scrollingDeltaY() as f32);
             let (precise, taken) = (event.hasPreciseScrollingDeltas(), self.takes_pointer());
-            let event = self.ivars().hands.borrow().scroll(at, by, precise, taken);
+            let event = self.ivars().hands.borrow_mut().scroll(at, by, precise, phase, taken);
             self.send(event);
         }
     }

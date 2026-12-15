@@ -26,9 +26,12 @@ fn alone() -> MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Beside the tests, where cargo puts the programs of the workspace.
+/// Where cargo puts the programs of the workspace: some folders above the
+/// tests, how many depends on its version.
 fn program() -> Helper {
-    Helper::find().expect("build it first: cargo build -p macremote-viewer")
+    let test = std::env::current_exe().unwrap();
+    let mut programs = test.ancestors().skip(1).take(6).map(|folder| folder.join("macremote-window"));
+    Helper::Bare(programs.find(|program| program.is_file()).expect("build it first: cargo build -p macremote-viewer"))
 }
 
 fn opens(rig: &Rig) -> i32 {

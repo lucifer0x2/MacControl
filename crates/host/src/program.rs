@@ -27,6 +27,8 @@ OPTIONS
                on the ordered stream
   --frame-streams  send every video frame on a QUIC stream of its own, with
                recovery frames
+  --stun       HOST:PORT,HOST:PORT: these STUN servers instead of the public
+               ones, for a test network that has its own (two at least)
   --verbose    log every feedback message from the viewer
   --check      print the permission and lock state, then exit";
 

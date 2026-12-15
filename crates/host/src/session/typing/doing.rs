@@ -2,6 +2,7 @@
 
 use super::super::coming::{may_paste, Coming, WAIT_AT_MOST};
 use super::super::hands::{Wanted, WindowHands, KEYS_WAIT};
+use super::life::Life;
 use super::waiting::Waiting;
 use super::{Event, Happened, Typed, ViewHands};
 use macremote_proto::{InputEvent, ViewKey, WindowEvent, WindowInput};
@@ -28,6 +29,7 @@ pub(super) struct Doing {
     coming: Arc<Coming>,
     waiting: Waiting,
     views: BTreeMap<ViewKey, ViewHands>,
+    lives: BTreeMap<ViewKey, Arc<Life>>,
     focused: Option<ViewKey>,
     /// When something was last done for the view with the focus, or the session
     /// began: the first thing a user does is as likely as the next.
@@ -65,6 +67,7 @@ impl Doing {
             coming,
             waiting: Waiting::default(),
             views: BTreeMap::new(),
+            lives: BTreeMap::new(),
             focused: None,
             busy: Instant::now(),
             excused: None,
@@ -114,19 +117,21 @@ impl Doing {
         match typed {
             Typed::Event(happened) => return self.event(happened),
             Typed::Resize(view, request, points) => {
-                let wanted = self.wanted_now();
-                if let Some(hands) = self.window(view) {
-                    hands.while_wanted(wanted);
-                    hands.resize(request, points);
-                }
+                self.for_window(view, self.wanted_now(), |hands| hands.resize(request, points));
             }
-            Typed::Open(when, view, hands) => {
+            Typed::Menus(view, request) => self.for_window(view, self.wanted_now(), |hands| hands.menus(request)),
+            Typed::PressMenu(view, request, path, title) => {
+                self.for_window(view, self.wanted_now(), |hands| hands.press_menu(request, &path, title.as_str()));
+            }
+            Typed::Open(when, view, life, hands) => {
+                self.lives.insert(view, life);
                 self.views.insert(view, hands());
                 if self.focused == Some(view) {
                     self.focus_gained(when);
                 }
             }
             Typed::Close(view) => {
+                self.lives.remove(&view);
                 if let Some(mut hands) = self.views.remove(&view) {
                     hands.let_go();
                 }
@@ -195,24 +200,38 @@ impl Doing {
     /// `when` is the stretch in which the view got the focus. If that is over it
     /// has moved on already, and no window has to come to the front for it.
     fn focus_gained(&mut self, when: u64) {
-        let wanted = Wanted::during(&self.stretch, when);
-        if let Some(hands) = self.focused.filter(|_| wanted.still()).and_then(|view| self.window(view)) {
-            hands.while_wanted(wanted);
-            hands.focus_gained();
+        if let Some(view) = self.focused {
+            self.for_window(view, Wanted::during(&self.stretch, when), |hands| hands.focus_gained());
         }
     }
 
     fn look(&mut self) {
         let wanted = self.wanted_now();
         let quiet = self.waiting.is_empty() && self.busy.elapsed() >= QUIET;
-        for (view, hands) in &mut self.views {
-            let ViewHands::Window(hands) = hands else { continue };
-            hands.while_wanted(wanted.clone());
-            if self.focused == Some(*view) {
-                hands.look();
-            } else {
-                hands.look_behind(quiet);
-            }
+        let windows: Vec<ViewKey> = self
+            .views
+            .iter()
+            .filter(|(_, hands)| matches!(hands, ViewHands::Window(_)))
+            .map(|(view, _)| *view)
+            .collect();
+        for view in windows {
+            let focused = self.focused == Some(view);
+            self.for_window(
+                view,
+                wanted.clone(),
+                |hands| if focused { hands.look() } else { hands.look_behind(quiet) },
+            );
+        }
+    }
+
+    /// Does `work` with a window's hands while it is wanted and the view is
+    /// open. Closing the view waits for it.
+    fn for_window(&mut self, view: ViewKey, wanted: Wanted, work: impl FnOnce(&mut Box<dyn WindowHands>)) {
+        let Some(life) = self.lives.get(&view).cloned() else { return };
+        let Some((wanted, _busy)) = life.busy(wanted) else { return };
+        if let Some(hands) = self.window(view) {
+            hands.while_wanted(wanted);
+            work(hands);
         }
     }
 

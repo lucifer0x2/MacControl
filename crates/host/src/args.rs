@@ -42,6 +42,10 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                 parsed.transport.tuning.algorithm =
                     Algorithm::parse(name).ok_or_else(|| "--cc needs ceiling, cubic or bbr".to_string())?;
             }
+            "--stun" => {
+                let list = value(&mut args, arg, "HOST:PORT,HOST:PORT")?;
+                parsed.transport.path.stun_servers = macremote_transport::parse_stun_servers(list)?;
+            }
             "--check" => parsed.check = true,
             other => return Err(format!("unknown argument {other}")),
         }
@@ -73,6 +77,8 @@ mod tests {
         assert_eq!(args.session.video, VideoMode::FrameStreams);
         assert_eq!(args.session.fixed_bitrate, Some(20_000_000));
         assert_eq!(args.transport.tuning.algorithm, Algorithm::Bbr);
+        let lab = parse(&strings(&["--stun", "203.0.113.1:3479,203.0.113.2:3479"])).unwrap();
+        assert_eq!(lab.transport.path.stun_servers, ["203.0.113.1:3479", "203.0.113.2:3479"]);
         let none = parse(&[]).unwrap();
         assert_eq!(none.transport.views, Views::Offered);
         assert_eq!((none.session.video, none.session.fixed_bitrate), (VideoMode::Stream, None));
@@ -85,6 +91,7 @@ mod tests {
             (&["--bitrate"][..], "--bitrate needs a number of Mbps"),
             (&["--pace", "fast"][..], "--pace needs a number of Mbps, not fast"),
             (&["--cc", "reno"][..], "--cc needs ceiling, cubic or bbr"),
+            (&["--stun", "203.0.113.1"][..], "--stun: 203.0.113.1 is not HOST:PORT"),
         ] {
             assert_eq!(parse(&strings(args)).err().as_deref(), Some(message), "{args:?}");
         }

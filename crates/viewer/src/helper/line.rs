@@ -202,6 +202,10 @@ impl Line {
                 Ok(FromWindow::Focus(on)) => on_event(Event::Focus(on)),
                 Ok(FromWindow::Input(key, input)) => on_event(Event::Input(key, input)),
                 Ok(FromWindow::Resize { key, request, points }) => on_event(Event::Resize { key, request, points }),
+                Ok(FromWindow::ListMenus { key, request }) => on_event(Event::ListMenus { key, request }),
+                Ok(FromWindow::PressMenu { key, request, path, title }) => {
+                    on_event(Event::PressMenu { key, request, path, title });
+                }
                 Ok(FromWindow::Closed) => return true,
                 Err(_) => return false,
             }

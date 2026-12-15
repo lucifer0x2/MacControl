@@ -56,6 +56,8 @@ pub struct Start {
     pub keep_cursor: bool,
     /// Whether to show the host's desktop, until the user says otherwise.
     pub desktop: bool,
+    /// For every host: STUN servers and tuning. Views are the link's to say.
+    pub transport: macremote_transport::Options,
 }
 
 pub fn run(start: Start) {
@@ -83,7 +85,7 @@ pub fn run(start: Start) {
 
 /// Everything the user sees, not yet on screen.
 fn build(mtm: MainThreadMarker, start: Start, opener: Box<dyn WindowOpener>) -> Retained<Delegate> {
-    let Start { remote_command, keep_cursor, desktop, .. } = start;
+    let Start { remote_command, keep_cursor, desktop, transport, .. } = start;
     let link = Link::new();
     link.set_desktop(desktop);
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 832.0));
@@ -131,6 +133,7 @@ fn build(mtm: MainThreadMarker, start: Start, opener: Box<dyn WindowOpener>) -> 
         link,
         opener,
         remote_command,
+        transport,
         keep_cursor,
         peer: Default::default(),
         fitted: Default::default(),

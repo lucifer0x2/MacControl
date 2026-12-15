@@ -11,6 +11,7 @@
 mod codec;
 mod framing;
 mod icon;
+mod menu;
 mod message;
 pub mod video;
 mod view;
@@ -19,12 +20,13 @@ mod window;
 pub use codec::DecodeError;
 pub use framing::{read_message, write_message, MAX_MESSAGE_LEN};
 pub use icon::{AppIcon, MAX_ICON_LEN, MAX_ICON_SIDE};
+pub use menu::{MenuItem, MenuOutcome, MAX_MENU_DEPTH, MAX_MENU_ITEMS};
 pub use message::{
     buttons, Feedback, InputEvent, MaxRes, Message, NoClipboard, CLIPBOARD_SINCE, MAX_CLIPBOARD_LEN,
     OLDEST_HOST_VERSION, PROTOCOL_VERSION, STANDBY_SINCE, VIEWS_SINCE,
 };
 pub use view::{Generations, Source, StartView, StopReason, ViewKey, DESKTOP, VIEW_PREFIX_LEN};
 pub use window::{
-    Control, Name, Size, ViewOnly, WindowEvent, WindowHandle, WindowInfo, WindowInput, WindowState, MAX_NAME_LEN,
-    MAX_WINDOWS,
+    Control, Name, ScrollPhase, Size, ViewOnly, WindowEvent, WindowHandle, WindowInfo, WindowInput, WindowState,
+    MAX_NAME_LEN, MAX_WINDOWS,
 };

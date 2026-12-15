@@ -125,3 +125,18 @@ fn fragments_asked_for_over_and_over_do_not_pile_up() {
     }
     assert!(waiting >= fragments.len() && waiting <= 5_000, "{waiting} fragments");
 }
+
+#[test]
+fn a_maximum_asked_for_with_a_view_holds_however_long_its_source_takes_to_find() {
+    let mac = mac();
+    mac.with(|world| {
+        world.display = (1600, 1000);
+        world.finding_takes = Duration::from_millis(300);
+    });
+    let mut session = Session::with_views(mac, VideoMode::Stream);
+    let key = desktop(1);
+    session.viewer.start(StartView { key, source: Source::Desktop, cap: MaxRes::P720, view_width: 0, view_height: 0 });
+    session.started(key);
+    assert_eq!(session.viewer.frame(key).size, (1152, 720));
+    session.end();
+}

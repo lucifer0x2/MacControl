@@ -255,3 +255,22 @@ fn a_hello_of_the_wrong_kind_of_session_ends_the_connection() {
     host.says(Message::Hello { version: VIEWS_SINCE, width: 1, height: 1, locked: false });
     assert_eq!(host.told.recv_timeout(SOON), Ok(Told::Connected), "the size comes with Desktop");
 }
+
+#[test]
+fn desktop_takes_the_size_of_another_display_that_the_host_says_hello_with() {
+    let mut host = Host::new();
+    let key = started(&host.sent.messages());
+    host.says(Message::Hello { version: VIEWS_SINCE, width: 9, height: 9, locked: false });
+    host.says(Message::ViewStarted { key, pixels: size(1600, 1000) });
+    host.waits_for(Told::Size(1600, 1000));
+    // The host captures another display in the same generation.
+    host.says(Message::Hello { version: VIEWS_SINCE, width: 1440, height: 900, locked: false });
+    host.waits_for(Told::Size(1440, 900));
+    while host.told.try_recv().is_ok() {}
+    host.link.set_desktop(false);
+    host.says(Message::ViewStopped { key, reason: StopReason::Asked });
+    host.says(Message::Hello { version: VIEWS_SINCE, width: 9, height: 9, locked: false });
+    let told: Vec<Told> =
+        std::iter::from_fn(|| host.told.recv_timeout(SOON).ok()).take_while(|told| *told != Told::Connected).collect();
+    assert!(!told.iter().any(|told| matches!(told, Told::Size(..))), "nor without Desktop: {told:?}");
+}

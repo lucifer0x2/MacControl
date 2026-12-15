@@ -5,6 +5,7 @@
 mod behind;
 pub mod delivery;
 mod keys;
+mod menus;
 mod pointer;
 mod resizing;
 mod tail;
@@ -18,7 +19,7 @@ use crate::input::hid::Hid;
 use crate::log;
 use crate::window::{aim, Desktop, Identity, Limited, Mac, Refusal, Size};
 use behind::{Closing, Rest};
-use macremote_proto::{WindowEvent, WindowInput};
+use macremote_proto::{ScrollPhase, WindowEvent, WindowInput};
 use pointer::Frame;
 use resizing::Resizing;
 use std::sync::Arc;
@@ -149,7 +150,9 @@ impl<D: Desktop, P: Post> WindowHands for OneWindow<D, P> {
         let done = match event {
             WindowEvent::Key { code, down, flags } => self.key(code, down, flags, moment),
             WindowEvent::Pointer { x, y, buttons, clicks } => self.pointer(geometry, (x, y), buttons, clicks, moment),
-            WindowEvent::Scroll { x, y, dx, dy, precise } => self.scroll(geometry, (x, y), (dx, dy), precise),
+            WindowEvent::Scroll { x, y, dx, dy, precise, phase } => {
+                self.scroll(geometry, (x, y), (dx, dy), precise, phase, moment)
+            }
         };
         match done {
             Err(refusal) => self.refused(refusal),
@@ -165,6 +168,8 @@ impl<D: Desktop, P: Post> WindowHands for OneWindow<D, P> {
             WindowEvent::Pointer { x, y, buttons, clicks } => {
                 self.late_pointer(input.geometry, (x, y), buttons, clicks);
             }
+            // The end of a gesture is a release.
+            WindowEvent::Scroll { phase, .. } if phase.ends() => self.act(input),
             WindowEvent::Scroll { .. } => {}
         }
     }
@@ -172,6 +177,7 @@ impl<D: Desktop, P: Post> WindowHands for OneWindow<D, P> {
     fn let_go(&mut self) {
         self.focused = false;
         self.fingers.release_keys();
+        self.fingers.end_scroll(ScrollPhase::Cancelled);
         if self.fingers.buttons() != 0 {
             self.fingers.pointer(self.fingers.at(), 0, 1);
         }
@@ -186,6 +192,14 @@ impl<D: Desktop, P: Post> WindowHands for OneWindow<D, P> {
             log::info(&format!("the window did not come to the front: {refusal:?}"));
         }
         self.evaluate();
+    }
+
+    fn menus(&mut self, request: u32) {
+        self.read_menus(request);
+    }
+
+    fn press_menu(&mut self, request: u32, path: &[u16], title: &str) {
+        self.choose_menu(request, path, title);
     }
 
     fn resize(&mut self, request: u32, points: macremote_proto::Size) {
@@ -222,11 +236,15 @@ mod busy_tests;
 #[cfg(test)]
 mod late_tests;
 #[cfg(test)]
+mod menu_tests;
+#[cfg(test)]
 mod paste_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
 mod rig;
+#[cfg(test)]
+mod scroll_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

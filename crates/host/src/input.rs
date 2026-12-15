@@ -121,6 +121,7 @@ mod tests {
     use super::fingers::{Act, Button};
     use super::*;
     use macremote_proto::buttons::{LEFT, RIGHT};
+    use macremote_proto::ScrollPhase;
     use objc2_core_foundation::{CGPoint, CGSize};
 
     /// A display left of the origin, 101 by 51 points.
@@ -159,7 +160,7 @@ mod tests {
                 key(3, false, 0), // also one whose press came before the session
                 Act::Move { at: middle, by: (-150, 35), held: None },
                 Act::Button { button: Button::Left, down: true, at: corner, by: (50, -25), clicks: 2 },
-                Act::Scroll { at: None, dx: 1.5, dy: -2.0, precise: true },
+                Act::Scroll { at: None, dx: 1.5, dy: -2.0, precise: true, phase: ScrollPhase::None },
             ]
         );
     }

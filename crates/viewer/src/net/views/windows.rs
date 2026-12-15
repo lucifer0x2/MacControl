@@ -9,7 +9,10 @@ use super::{Session, State};
 use crate::display::FrameSink;
 use crate::net::view::Ceiling;
 use crate::net::{Link, Standby};
-use macremote_proto::{AppIcon, MaxRes, Message, Size, StopReason, ViewKey, WindowHandle, WindowInput, WindowState};
+use macremote_proto::{
+    AppIcon, MaxRes, MenuItem, MenuOutcome, Message, Name, Size, StopReason, ViewKey, WindowHandle, WindowInput,
+    WindowState,
+};
 use std::sync::{Arc, MutexGuard};
 
 /// The one thing that keeps this release to a single window at a time.
@@ -25,6 +28,11 @@ pub enum WindowNews {
     Started(ViewKey, Size),
     State(ViewKey, WindowState),
     Icon(AppIcon),
+    /// What the window is called there now.
+    Title(Name),
+    /// The app's menus, in answer to `RemoteWindow::list_menus`.
+    Menus(ViewKey, u32, Vec<MenuItem>),
+    MenuPressed(ViewKey, u32, MenuOutcome),
     /// Its picture has to go; `Starting` follows if it comes back.
     Suspended(Suspension),
     /// Always the last.
@@ -161,6 +169,26 @@ impl RemoteWindow {
         let Some(mut state) = self.state() else { return };
         if let Some((run, _)) = state.window(self.number, key) {
             run.line.send(&Message::ResizeWindow { request, points });
+        }
+    }
+
+    /// Asks for the menus of the app as they are now. The answer comes as
+    /// `WindowNews::Menus`.
+    pub fn list_menus(&self, key: ViewKey, request: u32) {
+        let Some(mut state) = self.state() else { return };
+        if let Some((run, _)) = state.window(self.number, key) {
+            run.line.send(&Message::ListMenus { request });
+        }
+    }
+
+    /// Chooses the item that `path` leads to in the menus last heard, which had
+    /// this title. Only while the window has the focus, as for input; the
+    /// answer comes as `WindowNews::MenuPressed`.
+    pub fn press_menu(&self, key: ViewKey, request: u32, path: Vec<u16>, title: Name) {
+        let Some(mut state) = self.state() else { return };
+        let focused = state.focus_sent == Some(key);
+        if let Some((run, _)) = state.window(self.number, key).filter(|_| focused) {
+            run.line.send(&Message::PressMenu { request, path, title });
         }
     }
 

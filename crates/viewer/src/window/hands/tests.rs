@@ -1,6 +1,6 @@
 use super::super::keys::{COMMAND, SHIFT};
 use super::*;
-use macremote_proto::{buttons, ViewOnly};
+use macremote_proto::{buttons, ScrollPhase, ViewOnly};
 
 const A: u16 = 0;
 const S: u16 = 1;
@@ -77,10 +77,10 @@ fn nothing_beside_the_picture_is_for_the_host() {
     assert_eq!(hands.moved(MIDDLE, true), Some(pointer(0.5, 0.5, 0, 0)), "that press is not dragged in");
     assert_eq!(hands.button(MIDDLE, buttons::LEFT, false, 1, true), None);
     assert_eq!(hands.moved(BESIDE, true), None);
-    assert_eq!(hands.scroll(BESIDE, (0.0, 1.0), true, true), None);
-    assert_eq!(hands.scroll(MIDDLE, (0.0, 0.0), true, true), None, "the end of a gesture");
-    let scroll = WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 1.0, precise: true };
-    assert_eq!(hands.scroll(MIDDLE, (0.0, 1.0), true, true), Some(scroll));
+    assert_eq!(hands.scroll(BESIDE, (0.0, 1.0), true, ScrollPhase::None, true), None);
+    assert_eq!(hands.scroll(MIDDLE, (0.0, 0.0), true, ScrollPhase::Changed, true), None, "fingers that rest");
+    let scroll = WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 1.0, precise: true, phase: ScrollPhase::None };
+    assert_eq!(hands.scroll(MIDDLE, (0.0, 1.0), true, ScrollPhase::None, true), Some(scroll));
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn a_window_that_takes_nothing_gets_nothing_but_releases() {
     hands.button(MIDDLE, buttons::LEFT, true, 1, true);
     assert_eq!(hands.moved(MIDDLE, false), None);
     assert_eq!(hands.button(MIDDLE, buttons::RIGHT, true, 1, false), None);
-    assert_eq!(hands.scroll(MIDDLE, (1.0, 1.0), false, false), None);
+    assert_eq!(hands.scroll(MIDDLE, (1.0, 1.0), false, ScrollPhase::Began, false), None);
     assert_eq!(hands.button(MIDDLE, buttons::LEFT, false, 1, false), Some(pointer(0.5, 0.5, 0, 1)));
 }
 
@@ -125,6 +125,32 @@ fn the_click_that_brings_a_window_back_is_held_on_to_and_no_key_is() {
     assert_eq!(hands.button(MIDDLE, buttons::LEFT, true, 1, true), Some(pointer(0.5, 0.5, 1, 1)));
     assert_eq!(hands.let_go(Some(Control::Allowed)), [], "the window has come forward in mid-click");
     assert_eq!(hands.button(MIDDLE, buttons::LEFT, false, 1, true), Some(pointer(0.5, 0.5, 0, 1)));
+}
+
+#[test]
+fn a_gesture_ends_once_where_it_went_whatever_is_taken_then() {
+    let mut hands = Hands::default();
+    let scroll = |dy, phase| WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy, precise: true, phase };
+    assert_eq!(hands.scroll(MIDDLE, (0.0, 0.0), true, ScrollPhase::Ended, true), None, "none began");
+    let may_begin = hands.scroll(MIDDLE, (0.0, 0.0), true, ScrollPhase::MayBegin, true);
+    assert_eq!(may_begin, Some(scroll(0.0, ScrollPhase::MayBegin)), "it stops the momentum on the host");
+    let began = hands.scroll(MIDDLE, (0.0, 2.0), true, ScrollPhase::Began, true);
+    assert_eq!(began, Some(scroll(2.0, ScrollPhase::Began)));
+    assert_eq!(hands.scroll(BESIDE, (0.0, 2.0), true, ScrollPhase::Changed, true), None);
+    let ended = hands.scroll(BESIDE, (0.0, 5.0), true, ScrollPhase::Ended, false);
+    assert_eq!(ended, Some(scroll(0.0, ScrollPhase::Ended)));
+    assert_eq!(hands.scroll(MIDDLE, (0.0, 0.0), true, ScrollPhase::Cancelled, true), None, "it ended once");
+}
+
+#[test]
+fn letting_go_ends_a_gesture() {
+    let mut hands = Hands::default();
+    hands.scroll(MIDDLE, (0.0, 2.0), true, ScrollPhase::Began, true);
+    assert_eq!(hands.let_go(Some(Control::ViewOnly(ViewOnly::Behind))), [], "it still takes the pointer");
+    let phase = ScrollPhase::Cancelled;
+    let cancelled = WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 0.0, precise: true, phase };
+    assert_eq!(hands.let_go(None), [cancelled]);
+    assert_eq!(hands.let_go(None), []);
 }
 
 #[test]

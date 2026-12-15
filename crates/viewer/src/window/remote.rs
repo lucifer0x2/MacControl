@@ -48,6 +48,10 @@ impl Source for Remote {
                 }
                 Err(ToWindow::Title(title)) => window.on_main(move |ui| ui.set_title(title.as_str())),
                 Err(ToWindow::Icon(icon)) => window.on_main(move |ui| ui.set_icon(icon.png())),
+                Err(ToWindow::Menus(key, request, menus)) => {
+                    window.on_main(move |ui| ui.take_menus(key, request, menus))
+                }
+                Err(ToWindow::MenuPressed(key, _, outcome)) => window.on_main(move |ui| ui.menu_pressed(key, outcome)),
                 Err(_) => {}
             }
             let situation = screen.situation();

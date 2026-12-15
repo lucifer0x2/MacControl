@@ -31,8 +31,7 @@ pub fn size((width, height): (u32, u32)) -> Size {
 impl Views {
     /// Goes on with what was waited for.
     pub fn progress(&mut self) {
-        let now = self.context.now_ms();
-        self.for_each(|running| running.progress(now));
+        self.for_each(Running::progress);
     }
 
     /// At every tick.
@@ -40,6 +39,10 @@ impl Views {
         self.progress();
         for (view, running) in &mut self.running {
             running.pipeline.serve_requests();
+            // Until its source is found the view has no share, and `found` takes it.
+            if self.budget.target(*view).is_none() {
+                continue;
+            }
             if let Some((cap, view_height)) = running.pipeline.remote.max_resolution.lock().unwrap().take() {
                 self.budget.set_ceiling(*view, cap, view_height);
             }
@@ -96,7 +99,12 @@ impl Views {
             // One whose capture has not begun yet has not been told of either.
             let Some(running) = self.running.get_mut(&view).filter(|running| running.announced) else { continue };
             let Some(window) = &mut running.pipeline.window else { continue };
-            match window.look(now, stage.look_at(&window.identity)) {
+            let look = window.look(now, stage.look_at(&window.identity));
+            if look != Look::Gone {
+                let identity = window.identity;
+                window.retitle(now, || stage.title(&identity));
+            }
+            match look {
                 Look::Same => {}
                 Look::Gone => {
                     let key = running.key;
@@ -114,7 +122,7 @@ impl Views {
 }
 
 impl Running {
-    fn progress(&mut self, now: u64) -> Outcome {
+    fn progress(&mut self) -> Outcome {
         let context = &self.pipeline.context;
         if let Some(icon) = self.icon.as_mut().and_then(|icon| icon.look(context, self.key.view)) {
             self.icon = None;
@@ -130,9 +138,6 @@ impl Running {
             Step::Nothing => Outcome::GoesOn,
             Step::Found(surface) => Outcome::Found(surface),
             Step::Began => {
-                if let Some(expected) = self.pipeline.expected() {
-                    expected.begun(now);
-                }
                 if self.announced {
                     log::info(&format!("{}capture restarted", self.pipeline.name()));
                     Outcome::GoesOn

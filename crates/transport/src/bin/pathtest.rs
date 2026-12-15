@@ -84,7 +84,7 @@ fn options(args: &Args) -> Options {
     options.tuning.max_pacing_bps = args.pace.max(1) * 1_000_000;
     options.tuning.send_window_bytes = args.window * 1024;
     if !args.stun.is_empty() {
-        options.path.stun_servers = args.stun.split(',').map(str::to_string).collect();
+        options.path.stun_servers = macremote_transport::parse_stun_servers(&args.stun).unwrap_or_else(|e| fail(&e));
     }
     options
 }

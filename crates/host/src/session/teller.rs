@@ -2,8 +2,8 @@
 //! the session's loop changes it, and so does the first frame of a new size.
 
 use super::newest::Newest;
-use super::outgoing::Queue;
-use macremote_proto::{Message, Size, ViewKey, WindowState};
+use super::outgoing::{Outgoing, Queue};
+use macremote_proto::{Message, Name, Size, ViewKey, WindowState};
 use std::sync::{Arc, Mutex};
 
 pub struct Teller {
@@ -12,6 +12,8 @@ pub struct Teller {
     /// What waits to be sent. A viewer that asks for sizes faster than it takes
     /// the answers gets the last one.
     saying: Arc<Newest>,
+    /// The same for the title, which changes apart from the rest.
+    titling: Arc<Newest>,
     told: Mutex<Told>,
 }
 
@@ -27,7 +29,17 @@ struct Told {
 
 impl Teller {
     pub fn new(key: ViewKey, queue: Arc<Queue>) -> Teller {
-        Teller { key, queue, saying: Arc::default(), told: Mutex::default() }
+        Teller { key, queue, saying: Arc::default(), titling: Arc::default(), told: Mutex::default() }
+    }
+
+    /// An answer about the window, in turn with everything else on the stream.
+    pub fn say(&self, message: Message) {
+        self.queue.push(Outgoing::Message(message.in_view(self.key).encode()));
+    }
+
+    /// What the window is called now. Only the newest title waits to be sent.
+    pub fn title(&self, title: Name) {
+        self.titling.say(&self.queue, &Message::WindowTitle(title).in_view(self.key));
     }
 
     /// The window is open and stands like this.
@@ -87,7 +99,6 @@ impl Teller {
 
 #[cfg(test)]
 mod tests {
-    use super::super::outgoing::Outgoing;
     use super::*;
     use macremote_proto::{Control, ViewOnly};
 

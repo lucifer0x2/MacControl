@@ -44,6 +44,12 @@ pub fn is_full_screen(window: &Identity) -> bool {
     shown.is_some_and(|shown| eligible::is_full_screen(&shown, &server::displays()))
 }
 
+/// The title of one window, cut as in the list. Whose window it is the caller
+/// has checked just before.
+pub fn title_of(window: &Identity) -> Option<String> {
+    title(&server::looks(window.window)?.0)
+}
+
 /// `windows`, but only of the processes that `wanted` picks. Nothing is read of
 /// the others' names.
 pub fn windows_of(wanted: impl Fn(i32) -> bool) -> Vec<Listed> {

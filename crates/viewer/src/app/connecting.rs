@@ -22,7 +22,8 @@ impl Ui {
 
     pub fn connect(&self, peer: String, retry: bool) {
         self.expect(&peer);
-        let route = Route { peer, remote_command: self.remote_command.clone(), options: Default::default() };
+        let options = self.transport.clone();
+        let route = Route { peer, remote_command: self.remote_command.clone(), options };
         self.link.connect(route, retry);
     }
 

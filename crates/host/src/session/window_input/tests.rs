@@ -32,7 +32,7 @@ pub fn pointer(hands: &mut TestHands, x: f32, y: f32, buttons: u8, clicks: u8) {
 }
 
 pub fn scroll(hands: &mut TestHands, x: f32, y: f32) {
-    let event = WindowEvent::Scroll { x, y, dx: 0.0, dy: 5.0, precise: true };
+    let event = WindowEvent::Scroll { x, y, dx: 0.0, dy: 5.0, precise: true, phase: ScrollPhase::None };
     hands.act(WindowInput { geometry: 4, event });
 }
 

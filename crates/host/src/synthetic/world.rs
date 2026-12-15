@@ -3,6 +3,7 @@
 use super::encoder::HeldFrame;
 use super::DISPLAY;
 use crate::stage::{Points, Problem, Surface};
+use macremote_proto::MenuItem;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -18,6 +19,8 @@ pub struct Window {
     /// It stays the size it is when asked for another.
     pub rigid: bool,
     pub icon: Option<Vec<u8>>,
+    /// `None` for "Window" and its number.
+    pub title: Option<String>,
 }
 
 impl Window {
@@ -32,6 +35,7 @@ impl Window {
             full_screen: false,
             rigid: false,
             icon: None,
+            title: None,
         }
     }
 
@@ -87,11 +91,17 @@ pub struct World {
     pub finding_takes: Duration,
     pub finding: u32,
     pub most_finding: u32,
+    /// How long a capture takes to say that it has begun, its first picture
+    /// being on its way already.
+    pub starting_takes: Duration,
     /// Frames of the fake encoder that wait to come out late; `None` while they
     /// come out at once.
     pub held_frames: Option<Vec<HeldFrame>>,
     /// Pictures a second, at most.
     pub rate: u32,
+    /// The menus of every window's app, and the items chosen in them, by window.
+    pub menus: Vec<MenuItem>,
+    pub chosen: Vec<(u32, Vec<u16>)>,
     sources: BTreeMap<u32, Source>,
 }
 
@@ -110,10 +120,13 @@ impl World {
             encoders_fail: false,
             drops: 0,
             finding_takes: Duration::ZERO,
+            starting_takes: Duration::ZERO,
             finding: 0,
             most_finding: 0,
             held_frames: None,
             rate: 60,
+            menus: Vec::new(),
+            chosen: Vec::new(),
             sources: BTreeMap::new(),
         }
     }

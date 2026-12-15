@@ -70,8 +70,8 @@ impl Expected {
         switch();
     }
 
-    /// The wait for a picture counts from here: the capture has just begun, or
-    /// the window is changing its size.
+    /// The wait for a picture counts from here: the capture is about to begin,
+    /// or the window is changing its size.
     pub fn begun(&self, now_ms: u64) {
         self.0.lock().unwrap().none_since_ms = Some(now_ms);
     }

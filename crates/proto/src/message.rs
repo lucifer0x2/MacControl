@@ -5,8 +5,9 @@ mod debug;
 mod max_res;
 
 use crate::icon::AppIcon;
+use crate::menu::{MenuItem, MenuOutcome};
 use crate::view::{StartView, StopReason, ViewKey};
-use crate::window::{Size, WindowInfo, WindowInput, WindowState};
+use crate::window::{Name, Size, WindowInfo, WindowInput, WindowState};
 pub use max_res::MaxRes;
 
 /// The version of a session with one picture, which is what the host sends in
@@ -219,7 +220,31 @@ pub enum Message {
         request: u32,
         points: Size,
     },
+    /// Asks for the menus of the window's app as they are now. Answered with
+    /// `Menus`, always.
+    ListMenus {
+        request: u32,
+    },
+    /// Chooses the item that `path` leads to in the newest `Menus`, which has
+    /// to have this title still. Answered with `MenuPressed`, always.
+    PressMenu {
+        request: u32,
+        path: Vec<u16>,
+        title: Name,
+    },
     // host -> viewer
     WindowState(WindowState),
     AppIcon(AppIcon),
+    /// The window's title, whenever it is another than the one listed or said last.
+    WindowTitle(Name),
+    /// The menus of the menu bar of the window's app, but Apple's and the app's
+    /// own; empty if they cannot be read.
+    Menus {
+        request: u32,
+        menus: Vec<MenuItem>,
+    },
+    MenuPressed {
+        request: u32,
+        outcome: MenuOutcome,
+    },
 }

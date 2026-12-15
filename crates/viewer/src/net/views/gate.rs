@@ -38,10 +38,12 @@ impl Gate {
         self.buttons = 0;
     }
 
-    /// The view stopped.
+    /// The view stopped. A button that was down then is let go of on this side
+    /// as well: the local window forgets it, and sends no release for it.
     pub fn reset(&mut self) {
         self.let_go();
         self.described = false;
+        self.down = 0;
     }
 
     /// What to send for this event, if anything. `focused` is whether the view
@@ -68,8 +70,8 @@ impl Gate {
                 let (x, y) = (within(x), within(y));
                 Some(WindowEvent::Pointer { x, y, buttons: told, clicks })
             }
-            WindowEvent::Scroll { x, y, dx, dy, precise } => {
-                focused.then(|| WindowEvent::Scroll { x: within(x), y: within(y), dx, dy, precise })
+            WindowEvent::Scroll { x, y, dx, dy, precise, phase } => {
+                focused.then(|| WindowEvent::Scroll { x: within(x), y: within(y), dx, dy, precise, phase })
             }
         }
     }
@@ -86,7 +88,7 @@ fn within(position: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use macremote_proto::buttons;
+    use macremote_proto::{buttons, ScrollPhase};
 
     fn key(code: u16, down: bool) -> WindowEvent {
         WindowEvent::Key { code, down, flags: 0 }
@@ -96,7 +98,8 @@ mod tests {
         WindowEvent::Pointer { x: 0.5, y: 0.5, buttons, clicks: 1 }
     }
 
-    const SCROLL: WindowEvent = WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 1.0, precise: true };
+    const SCROLL: WindowEvent =
+        WindowEvent::Scroll { x: 0.5, y: 0.5, dx: 0.0, dy: 1.0, precise: true, phase: ScrollPhase::Changed };
 
     fn described() -> Gate {
         let mut gate = Gate::default();
@@ -182,13 +185,25 @@ mod tests {
     }
 
     #[test]
+    fn after_the_view_stopped_mid_drag_the_next_press_counts() {
+        let mut gate = described();
+        gate.pass(pointer(buttons::LEFT), true);
+        // As behind a lock: the local window forgets the button and never says
+        // that it went up.
+        gate.reset();
+        gate.describe();
+        assert_eq!(gate.pass(pointer(buttons::LEFT), true), Some(pointer(buttons::LEFT)));
+    }
+
+    #[test]
     fn positions_stay_within_the_window() {
         let mut gate = described();
         let far = WindowEvent::Pointer { x: -3.0, y: 1.5, buttons: 0, clicks: 0 };
         let edge = WindowEvent::Pointer { x: 0.0, y: 1.0, buttons: 0, clicks: 0 };
         assert_eq!(gate.pass(far, true), Some(edge));
-        let odd = WindowEvent::Scroll { x: f32::NAN, y: f32::INFINITY, dx: 0.0, dy: 1.0, precise: false };
-        let even = WindowEvent::Scroll { x: 0.0, y: 1.0, dx: 0.0, dy: 1.0, precise: false };
+        let phase = ScrollPhase::None;
+        let odd = WindowEvent::Scroll { x: f32::NAN, y: f32::INFINITY, dx: 0.0, dy: 1.0, precise: false, phase };
+        let even = WindowEvent::Scroll { x: 0.0, y: 1.0, dx: 0.0, dy: 1.0, precise: false, phase };
         assert_eq!(gate.pass(odd, true), Some(even));
     }
 }

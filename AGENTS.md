@@ -103,8 +103,8 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
   without what they lack, but an older viewer refuses a new host, so update both Macs.
 - v0.2.0 is released, still as MacRemote; the app is called MacControl since. Releases are built and signed on
   the user's Mac and uploaded with `gh` for now: the workflow `.github/workflows/release.yml` gets no macOS runner from GitHub and has never finished.
-- Remote windows (P0 to P3) are pushed on `feat/remote-windows`, no PR yet, tested over loopback only; open checks
-  are under "Not checked" in `docs/remote-windows.md`.
+- Remote windows are pushed on `feat/remote-windows` with title-bar menus, scrolling gestures and the review's six
+  fixes; no PR yet. Next, and what was found at the stop: `tasks/remote-windows-next.md`.
 - Not started: login window (M3); lid closed, audio, several displays (M4).
 
 ## References

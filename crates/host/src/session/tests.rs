@@ -8,6 +8,7 @@ mod failures;
 mod focus;
 mod hw_tests;
 mod locked;
+mod menus;
 mod one_picture;
 mod resizing;
 mod standby;

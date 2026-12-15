@@ -3,7 +3,7 @@
 //! is out of date; the hands decide whether an event would reach the window.
 
 pub use crate::window::Wanted;
-use macremote_proto::{Control, Size, WindowInput};
+use macremote_proto::{Control, MenuItem, MenuOutcome, Size, WindowInput};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -36,6 +36,10 @@ pub trait WindowHands {
     fn focus_gained(&mut self);
     /// `Message::ResizeWindow`. Answered with `Report::Resized`, always.
     fn resize(&mut self, request: u32, points: Size);
+    /// `Message::ListMenus`. Answered with `Report::Menus`, always.
+    fn menus(&mut self, request: u32);
+    /// `Message::PressMenu`. Answered with `Report::MenuPressed`, always.
+    fn press_menu(&mut self, request: u32, path: &[u16], title: &str);
     /// Called a few times a second, to find out whether the window takes input
     /// now. `Report::Control` says so.
     fn look(&mut self) {}
@@ -51,16 +55,26 @@ pub trait WindowHands {
 pub const KEYS_WAIT: Duration = Duration::from_secs(2);
 
 /// What the hands have to say to the session, which tells the viewer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
     /// Said once as soon as it is known, and again whenever it changes. The
     /// session itself sees to windows that are not on screen.
     Control(Control),
     /// The window was asked for another size, or could not be. The session
     /// looks up which one it has then.
-    Resized { request: u32 },
+    Resized {
+        request: u32,
+    },
     /// The app has closed the window, although the window server still knows it.
     Closed,
+    Menus {
+        request: u32,
+        menus: Vec<MenuItem>,
+    },
+    MenuPressed {
+        request: u32,
+        outcome: MenuOutcome,
+    },
 }
 
 /// How the hands say it. Does not block.

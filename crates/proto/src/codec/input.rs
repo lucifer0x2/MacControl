@@ -3,7 +3,7 @@
 use super::reader::Reader;
 use super::{DecodeError, T_WINDOW_INPUT};
 use crate::message::{buttons, InputEvent};
-use crate::window::{WindowEvent, WindowInput};
+use crate::window::{ScrollPhase, WindowEvent, WindowInput};
 
 const I_KEY: u8 = 0;
 const I_POINTER: u8 = 1;
@@ -67,11 +67,13 @@ pub(super) fn put_window_input(input: &WindowInput, out: &mut Vec<u8>) {
         WindowEvent::Pointer { x, y, buttons, clicks } => {
             encode_input(&InputEvent::Pointer { x, y, buttons, clicks }, out)
         }
-        // The position, which an ordinary scroll does not have, goes last.
-        WindowEvent::Scroll { x, y, dx, dy, precise } => {
+        // The position and the phase, which an ordinary scroll does not have,
+        // go last.
+        WindowEvent::Scroll { x, y, dx, dy, precise, phase } => {
             encode_input(&InputEvent::Scroll { dx, dy, precise }, out);
             out.extend(x.to_be_bytes());
             out.extend(y.to_be_bytes());
+            out.push(phase.to_byte());
         }
     }
 }
@@ -86,7 +88,8 @@ pub(super) fn take_window_input(r: &mut Reader<'_>) -> Result<WindowInput, Decod
         InputEvent::Pointer { x, y, buttons, clicks } => WindowEvent::Pointer { x, y, buttons, clicks },
         InputEvent::Scroll { dx, dy, precise } => {
             let (x, y) = (finite(r.f32()?, "scroll x")?, finite(r.f32()?, "scroll y")?);
-            WindowEvent::Scroll { x, y, dx, dy, precise }
+            let phase = ScrollPhase::from_byte(r.u8()?).ok_or(DecodeError::BadValue("scroll phase"))?;
+            WindowEvent::Scroll { x, y, dx, dy, precise, phase }
         }
     };
     Ok(WindowInput { geometry, event })

@@ -4,6 +4,7 @@ mod decode;
 mod encode;
 mod error;
 mod input;
+mod menu;
 pub(crate) mod reader;
 mod view;
 mod window;
@@ -24,6 +25,9 @@ const T_VIEW_STOPPED: u8 = 9;
 const T_WINDOWS: u8 = 10;
 const T_WINDOW_STATE: u8 = 11;
 const T_APP_ICON: u8 = 12;
+const T_WINDOW_TITLE: u8 = 13;
+const T_MENUS: u8 = 14;
+const T_MENU_PRESSED: u8 = 15;
 const T_INPUT: u8 = 16;
 const T_MAX_RESOLUTION: u8 = 17;
 const T_FEEDBACK: u8 = 18;
@@ -44,6 +48,8 @@ const T_CLIPBOARD: u8 = 32;
 const T_VIEW: u8 = 33;
 const T_RESIZE_WINDOW: u8 = 34;
 const T_WINDOW_INPUT: u8 = 35;
+const T_LIST_MENUS: u8 = 36;
+const T_PRESS_MENU: u8 = 37;
 
 impl Message {
     /// The complete frame: length prefix, type, body.

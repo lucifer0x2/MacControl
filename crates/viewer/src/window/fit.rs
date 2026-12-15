@@ -56,9 +56,17 @@ impl Fit {
             (self.asked, self.due) = (None, true);
         }
         let points = (f64::from(points.width()), f64::from(points.height()));
-        let answers = self.asked.is_some_and(|(request, _)| answered >= Some(request));
+        let asked = self.asked.filter(|(request, _)| answered >= Some(*request)).map(|(_, wanted)| wanted);
+        let answers = asked.is_some();
         if answers {
             self.asked = None;
+        }
+        // Less than was asked for, as when the other screen has no more room or the
+        // app will not grow: the window here keeps the size the user gave it, and
+        // the picture is fitted into it in its own shape.
+        if asked.is_some_and(|wanted| fell_short(points, wanted)) {
+            (self.remote, self.due) = (Some(points), false);
+            return None;
         }
         self.due |= answers || self.remote != Some(points);
         // The scale is the user's once they have resized the window, but a
@@ -109,6 +117,12 @@ impl Fit {
         let content = ((width * self.scale).round().max(SMALLEST.0), (height * self.scale).round().max(SMALLEST.1));
         (!near(content, self.settled)).then_some(content)
     }
+}
+
+/// Smaller on a side and larger on none.
+fn fell_short(got: Extent, wanted: Extent) -> bool {
+    let smaller = got.0 < wanted.0 - SAME || got.1 < wanted.1 - SAME;
+    smaller && got.0 <= wanted.0 + SAME && got.1 <= wanted.1 + SAME
 }
 
 fn near(a: Extent, b: Extent) -> bool {

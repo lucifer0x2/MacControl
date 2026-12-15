@@ -75,6 +75,8 @@ fn on_event(remote: &RemoteWindow, event: Event, problem: &Problem) {
         Event::Opened => {}
         Event::Input(key, input) => remote.input(key, input),
         Event::Resize { key, request, points } => remote.resize(key, request, points),
+        Event::ListMenus { key, request } => remote.list_menus(key, request),
+        Event::PressMenu { key, request, path, title } => remote.press_menu(key, request, path, title),
         Event::Covers { width, height } => remote.set_covered(width, height),
         Event::Focus(focused) => remote.set_focused(focused),
         Event::Closed(ending) => {
@@ -102,6 +104,9 @@ fn on_news(local: &LocalWindow, news: WindowNews) {
         WindowNews::Started(..) => {}
         WindowNews::State(key, state) => local.set_state(key, state),
         WindowNews::Icon(icon) => local.set_icon(icon),
+        WindowNews::Title(title) => local.set_title(title),
+        WindowNews::Menus(key, request, menus) => local.set_menus(key, request, menus),
+        WindowNews::MenuPressed(key, request, outcome) => local.menu_pressed(key, request, outcome),
         WindowNews::Suspended(why) => local.cover(cover(why)),
         WindowNews::Ended(_) => local.close(),
     }

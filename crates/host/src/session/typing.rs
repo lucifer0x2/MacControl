@@ -4,13 +4,16 @@
 //! begins.
 
 mod doing;
+mod life;
 mod waiting;
 
 use super::coming::Coming;
 use super::hands::WindowHands;
 use crate::input::Injector;
 use doing::Doing;
-use macremote_proto::{InputEvent, Size, ViewKey, WindowInput};
+use life::Life;
+use macremote_proto::{InputEvent, Name, Size, ViewKey, WindowInput};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -70,8 +73,10 @@ struct Happened {
 enum Typed {
     Event(Happened),
     Resize(ViewKey, u32, Size),
+    Menus(ViewKey, u32),
+    PressMenu(ViewKey, u32, Vec<u16>, Name),
     /// With the stretch it was opened in.
-    Open(u64, ViewKey, MakeHands),
+    Open(u64, ViewKey, Arc<Life>, MakeHands),
     Close(ViewKey),
     /// With the stretch that begins with it. The sender goes when the view that
     /// had the focus has let go.
@@ -99,6 +104,7 @@ pub struct Typing {
     stretch: Arc<AtomicU64>,
     coming: Arc<Coming>,
     focus: Mutex<Focus>,
+    lives: Mutex<BTreeMap<ViewKey, Arc<Life>>>,
 }
 
 impl Typing {
@@ -118,7 +124,8 @@ impl Typing {
     pub fn without_views(coming: Arc<Coming>) -> std::io::Result<(Typing, JoinHandle<()>)> {
         let (typed, events) = mpsc::channel();
         let stretch = Arc::new(AtomicU64::new(0));
-        let typing = Typing { typed, stretch: stretch.clone(), coming: coming.clone(), focus: Mutex::default() };
+        let focus = Mutex::default();
+        let typing = Typing { typed, stretch: stretch.clone(), coming: coming.clone(), focus, lives: Mutex::default() };
         let thread = std::thread::Builder::new()
             .name("input".into())
             .spawn(move || Doing::new(stretch, coming).go_on(events))?;
@@ -146,18 +153,35 @@ impl Typing {
         let _ = self.typed.send(Typed::Resize(view, request, points));
     }
 
+    /// The viewer wants the menus of the window's app. Needs no focus.
+    pub fn list_menus(&self, view: ViewKey, request: u32) {
+        let _ = self.typed.send(Typed::Menus(view, request));
+    }
+
+    /// The user chose an item in them. Only done while the view has the focus.
+    pub fn press_menu(&self, view: ViewKey, request: u32, path: Vec<u16>, title: Name) {
+        let _ = self.typed.send(Typed::PressMenu(view, request, path, title));
+    }
+
     /// The view takes input from now on, once it has the focus. `hands` runs
     /// on the input thread.
     pub fn open(&self, view: ViewKey, hands: impl FnOnce() -> ViewHands + Send + 'static) {
         // Held, so that the focus does not change between the two: the hands
         // would not hear that they have it.
         let _focus = self.focus.lock().unwrap();
-        let _ = self.typed.send(Typed::Open(self.stretch.load(SeqCst), view, Box::new(hands)));
+        let life = Life::new();
+        self.lives.lock().unwrap().insert(view, life.clone());
+        let _ = self.typed.send(Typed::Open(self.stretch.load(SeqCst), view, life, Box::new(hands)));
     }
 
     /// The view is over. Returns once nothing is done for it any more and it
     /// holds nothing, without waiting for what another view still has to do.
     pub fn close(&self, view: ViewKey) {
+        // What still waits for it, as behind a paste into another view, is not
+        // done, and what is under way stops.
+        if let Some(life) = self.lives.lock().unwrap().remove(&view) {
+            life.end();
+        }
         let letting_go = {
             let mut focus = self.focus.lock().unwrap();
             if focus.view == Some(view) {

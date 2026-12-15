@@ -18,7 +18,7 @@ use crate::stage::{
 use crate::window::{Desktop as _, Mac};
 use capture::Capturing;
 use encoder::FakeEncoder;
-use macremote_proto::{Control, InputEvent, Size, WindowInput};
+use macremote_proto::{Control, InputEvent, MenuItem, MenuOutcome, Size, WindowInput};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 pub use world::{Window, World};
@@ -154,7 +154,7 @@ impl Stage for SyntheticMac {
             let listed = listed.map(|(number, window)| Listed {
                 identity: SyntheticMac::identity(*number),
                 app: "Synthetic".into(),
-                title: format!("Window {number}"),
+                title: window.title.clone().unwrap_or_else(|| format!("Window {number}")),
                 size: window.points,
             });
             listed.collect()
@@ -172,6 +172,10 @@ impl Stage for SyntheticMac {
     }
     fn icon(&self, window: &Identity) -> Option<Vec<u8>> {
         self.with(|world| world.windows.get(&window.window)?.icon.clone())
+    }
+    fn title(&self, window: &Identity) -> Option<String> {
+        let number = window.window;
+        self.with(|world| Some(world.windows.get(&number)?.title.clone().unwrap_or_else(|| format!("Window {number}"))))
     }
 
     fn desktop_hands(&self) -> Box<dyn DesktopHands> {
@@ -226,5 +230,21 @@ impl WindowHands for NotingWindow {
         std::thread::sleep(takes);
         self.mac.note(Did::Resize(self.window, points));
         (self.reports)(Report::Resized { request });
+    }
+    fn menus(&mut self, request: u32) {
+        let menus = self.mac.with(|world| world.menus.clone());
+        (self.reports)(Report::Menus { request, menus });
+    }
+    /// What is enabled and has the title can be chosen.
+    fn press_menu(&mut self, request: u32, path: &[u16], title: &str) {
+        let outcome = self.mac.with(|world| {
+            let item = MenuItem::at(&world.menus, path).filter(|item| item.items.is_empty() && item.enabled);
+            if !item.is_some_and(|item| item.title.as_str() == title) {
+                return MenuOutcome::Changed;
+            }
+            world.chosen.push((self.window, path.to_vec()));
+            MenuOutcome::Done
+        });
+        (self.reports)(Report::MenuPressed { request, outcome });
     }
 }

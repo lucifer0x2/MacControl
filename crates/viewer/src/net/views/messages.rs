@@ -1,7 +1,7 @@
 //! What the host says about views on the ordered stream, video included if it
 //! sends that there too.
 
-use super::{Link, Session, Ui, View};
+use super::{Link, Session, Ui, View, WindowNews};
 use crate::net::decode::{Config, Picture};
 use macremote_proto::{Message, StopReason, ViewKey};
 use std::collections::BTreeMap;
@@ -52,6 +52,13 @@ impl Link {
             Message::View { key, message } => match *message {
                 Message::WindowState(state) => self.views().window_state(key, state),
                 Message::AppIcon(icon) => self.views().window_icon(key, icon),
+                Message::WindowTitle(title) => self.views().window_title(key, title),
+                Message::Menus { request, menus } => {
+                    self.views().window_news(key, WindowNews::Menus(key, request, menus));
+                }
+                Message::MenuPressed { request, outcome } => {
+                    self.views().window_news(key, WindowNews::MenuPressed(key, request, outcome));
+                }
                 message => self.on_streamed_video(Some(key), message, configs, epoch),
             },
             _ => {}

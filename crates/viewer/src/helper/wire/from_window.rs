@@ -3,7 +3,7 @@
 use super::reader::Reader;
 use super::{put_message, Wire};
 use crate::display::ShowError;
-use macremote_proto::{DecodeError, Message, Size, ViewKey, WindowInput};
+use macremote_proto::{DecodeError, Message, Name, Size, ViewKey, WindowInput};
 
 const OPENED: u8 = 1;
 const ANSWER: u8 = 2;
@@ -36,10 +36,23 @@ pub(crate) enum FromWindow {
         request: u32,
         points: Size,
     },
+    /// The menus of the host's app are wanted, as they are now.
+    ListMenus {
+        key: ViewKey,
+        request: u32,
+    },
+    /// The user chose this item of them.
+    PressMenu {
+        key: ViewKey,
+        request: u32,
+        path: Vec<u16>,
+        title: Name,
+    },
 }
 
 impl Wire for FromWindow {
-    const LIMIT: usize = 64;
+    /// A menu item's title is the longest part.
+    const LIMIT: usize = 512;
 
     fn put(&self, out: &mut Vec<u8>) {
         match self {
@@ -67,6 +80,13 @@ impl Wire for FromWindow {
             FromWindow::Input(key, input) => put_message(FOR_HOST, &Message::WindowInput(*input).in_view(*key), out),
             FromWindow::Resize { key, request, points } => {
                 let message = Message::ResizeWindow { request: *request, points: *points };
+                put_message(FOR_HOST, &message.in_view(*key), out);
+            }
+            FromWindow::ListMenus { key, request } => {
+                put_message(FOR_HOST, &Message::ListMenus { request: *request }.in_view(*key), out);
+            }
+            FromWindow::PressMenu { key, request, path, title } => {
+                let message = Message::PressMenu { request: *request, path: path.clone(), title: title.clone() };
                 put_message(FOR_HOST, &message.in_view(*key), out);
             }
         }
@@ -104,6 +124,10 @@ fn for_host(message: &[u8]) -> Result<FromWindow, DecodeError> {
         match *message {
             Message::WindowInput(input) => return Ok(FromWindow::Input(key, input)),
             Message::ResizeWindow { request, points } => return Ok(FromWindow::Resize { key, request, points }),
+            Message::ListMenus { request } => return Ok(FromWindow::ListMenus { key, request }),
+            Message::PressMenu { request, path, title } => {
+                return Ok(FromWindow::PressMenu { key, request, path, title });
+            }
             _ => {}
         }
     }
