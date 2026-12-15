@@ -3,7 +3,7 @@
 //! LaunchAgent that exits at every start.
 
 use crate::session::{self, VideoMode};
-use macremote_transport::{local, Algorithm};
+use macremote_transport::{local, Algorithm, Views};
 use std::path::PathBuf;
 use std::slice::Iter;
 
@@ -20,7 +20,8 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args {
         socket: local::default_socket_path(),
         session: session::Options { chroma_444: false, fixed_bitrate: None, verbose: false, video: VideoMode::Stream },
-        transport: macremote_transport::Options::default(),
+        // The viewer decides: one that does not know views gets the display.
+        transport: macremote_transport::Options { views: Views::Offered, ..Default::default() },
         check: false,
     };
     let mut args = args.iter();
@@ -73,6 +74,7 @@ mod tests {
         assert_eq!(args.session.fixed_bitrate, Some(20_000_000));
         assert_eq!(args.transport.tuning.algorithm, Algorithm::Bbr);
         let none = parse(&[]).unwrap();
+        assert_eq!(none.transport.views, Views::Offered);
         assert_eq!((none.session.video, none.session.fixed_bitrate), (VideoMode::Stream, None));
     }
 

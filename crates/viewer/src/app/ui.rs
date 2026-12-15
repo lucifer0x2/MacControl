@@ -1,20 +1,24 @@
 //! What the main thread holds after start-up, and the window's faces: the form
-//! while not connected, the video once a host is chosen, and in its place that
-//! the session is paused.
+//! while not connected, the video while Desktop is on, the host's windows while
+//! it is off, and in their place that the session is paused (see `situation`).
 
 use super::clipboard_menu::ClipboardMenu;
 use super::connect::ConnectForm;
+use super::main_menu::MainMenu;
+use super::opener::WindowOpener;
+use super::picker::Picker;
+use super::picker_panel::PickerPanel;
 use super::proxy::UiProxy;
 use super::session_menu::SessionMenu;
+use super::situation::{Face, Situation};
 use super::standby::{describe, StandbyView};
+use super::without_desktop::{LockedView, WithoutDesktop};
 use crate::input::VideoView;
-use crate::net::{check_peer, Link, Route, Standby};
-use crate::{recent, this_mac};
-use macremote_proto::MaxRes;
+use crate::net::{Desktop, Link, Session};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSPopUpButton, NSTextField, NSWindow, NSWorkspace};
+use objc2_app_kit::{NSPopUpButton, NSTextField, NSView, NSWindow};
 use objc2_av_foundation::AVSampleBufferDisplayLayer;
-use objc2_foundation::{ns_string, NSSize, NSString, NSURL};
+use objc2_foundation::{NSSize, NSString};
 use std::cell::{Cell, RefCell};
 
 pub(super) struct Ui {
@@ -23,145 +27,124 @@ pub(super) struct Ui {
     pub layer: Retained<AVSampleBufferDisplayLayer>,
     pub form: ConnectForm,
     pub standby: StandbyView,
-    /// The window says that the session is paused.
-    pub paused: Cell<bool>,
+    pub without_desktop: WithoutDesktop,
+    pub locked: LockedView,
+    pub picker: Retained<Picker>,
+    pub panel: PickerPanel,
+    /// `None` before the first.
+    pub face: Cell<Option<Face>>,
+    /// The user closed the window, and the app stays for its remote windows.
+    pub hidden: Cell<bool>,
+    /// The picker has something to say that the user could not see yet.
+    pub unexplained: Cell<bool>,
     pub status: Retained<NSTextField>,
     pub popup: Retained<NSPopUpButton>,
     pub clipboard: ClipboardMenu,
     pub session: SessionMenu,
+    pub menu: MainMenu,
     pub link: std::sync::Arc<Link>,
+    pub opener: Box<dyn WindowOpener>,
     /// What ssh runs on the host, for every address typed.
     pub remote_command: String,
     /// Leave this Mac's cursor visible over the video.
     pub keep_cursor: bool,
-    /// The host being connected to, kept in the recent hosts once reached:
-    /// an address that never worked is not worth offering again.
+    /// The host that was chosen, connected or not.
     pub peer: RefCell<Option<String>>,
+    /// The size of the host's display that the window has been given.
+    pub fitted: Cell<Option<(u32, u32)>>,
     /// The host on this Mac is being turned on or off.
     pub host_busy: Cell<bool>,
     pub proxy: UiProxy,
 }
 
 impl Ui {
-    /// Tells the host the chosen ceiling and how many pixels the video covers.
-    pub fn report_max_resolution(&self) {
-        let cap = MaxRes::ALL.get(self.popup.indexOfSelectedItem() as usize).copied().unwrap_or_default();
-        let rect = self.view.video_rect();
-        let scale = self.window.backingScaleFactor();
-        let pixels = |points: f64| (points * scale).round().clamp(0.0, u16::MAX as f64) as u16;
-        self.link.set_max_resolution(cap, pixels(rect.size.width), pixels(rect.size.height));
-    }
-
-    /// Gives the window the host display's shape, as large as fits comfortably.
-    pub fn fit_window(&self, width: u32, height: u32) {
-        self.view.set_video_size(width, height);
-        let (w, h) = (width as f64, height as f64);
-        self.window.setContentAspectRatio(NSSize::new(w, h));
-        let room = self.window.screen().map_or(NSSize::new(1440.0, 900.0), |s| s.visibleFrame().size);
-        let scale = (room.width * 0.8 / w)
-            .min(room.height * 0.8 / h)
-            .min(1.0 / self.window.backingScaleFactor().max(1.0))
-            .max(0.1);
-        self.window.setContentSize(NSSize::new((w * scale).round(), (h * scale).round()));
-        self.window.center();
-        self.report_max_resolution();
-    }
-
-    /// The Connect button: checks the address and connects, or says what is wrong.
-    pub fn connect_typed(&self) {
-        match check_peer(&self.form.typed()) {
-            Ok(peer) => {
-                self.show_video(&peer);
-                let route = Route { peer, remote_command: self.remote_command.clone(), options: Default::default() };
-                self.link.connect(route, false);
+    /// Brings the window, the menus and the switches in line with the link,
+    /// which may have changed again since this was called for.
+    pub fn refresh(&self) {
+        let now = Situation::of(&self.link, self.peer.borrow().is_some());
+        let face = now.face();
+        let before = self.face.replace(Some(face));
+        if before != Some(face) {
+            self.change_face(before, face);
+        }
+        match face {
+            Face::Paused => {
+                self.standby.show(now.standby);
+                self.status.setStringValue(&NSString::from_str(describe(now.standby).title));
             }
-            Err(problem) => self.form.show_error(problem),
+            Face::Locked => self.locked.show(self.link.open_windows()),
+            Face::Desktop => self.leave_cursor_to_host(),
+            Face::Form | Face::Windows => {}
+        }
+        let offer = now.offer();
+        if face != Face::Desktop || now.session == Session::DesktopOnly {
+            self.panel.close();
+        } else if self.unexplained.get() {
+            self.panel.show(&self.picker);
+        }
+        if face == Face::Windows || self.panel.is_open() {
+            self.unexplained.set(false);
+        }
+        self.picker.update(&now, face == Face::Windows || self.panel.is_open());
+        self.session.show(&offer);
+        self.menu.show(&offer);
+        self.clipboard.set_usable(offer.clipboard);
+        self.form.set_desktop(offer.desktop);
+        // It is about Desktop's picture only.
+        self.popup.setEnabled(offer.desktop);
+        if self.hidden.get() && self.link.open_windows() == 0 {
+            // Nothing else of the app is left to see.
+            self.bring_window_back();
         }
     }
 
-    /// Opens `url` in the user's default browser. The connection goes on by
-    /// itself once the user is done there.
-    pub fn open_in_browser(&self, url: &str) {
-        let opened = NSURL::URLWithString(&NSString::from_str(url))
-            .is_some_and(|target| NSWorkspace::sharedWorkspace().openURL(&target));
-        if !opened {
-            self.status.setStringValue(&NSString::from_str(&format!("Sign in to Tailscale at {url}")));
+    fn change_face(&self, before: Option<Face>, face: Face) {
+        if before == Some(Face::Desktop) {
+            self.view.let_go();
         }
-    }
-
-    /// The host answered: it goes first in the recent hosts.
-    pub fn on_connected(&self, connected: bool) {
-        self.leave_cursor_to_host(connected);
-        self.refresh_menus();
-        if let Some(peer) = self.peer.borrow().as_deref().filter(|_| connected) {
-            recent::remember(peer);
-            self.form.set_recent(&recent::load());
+        if !matches!(face, Face::Desktop | Face::Paused) {
+            // Resize increments replace the video's aspect ratio.
+            self.window.setContentResizeIncrements(NSSize::new(1.0, 1.0));
+        }
+        let content: &NSView = match face {
+            Face::Form => &self.form.view,
+            Face::Desktop => &self.view,
+            Face::Paused => &self.standby.view,
+            Face::Windows => &self.without_desktop.view,
+            Face::Locked => &self.locked.view,
+        };
+        self.window.setContentView(Some(content));
+        match face {
+            Face::Desktop => {
+                self.window.makeFirstResponder(Some(&self.view));
+                self.leave_cursor_to_host();
+                self.view.take_over_pointer();
+                self.report_max_resolution();
+            }
+            Face::Windows => {
+                self.panel.close();
+                fill(&self.without_desktop.area, self.picker.view());
+                self.window.makeFirstResponder(Some(self.picker.first_responder()));
+            }
+            Face::Form | Face::Paused | Face::Locked => {}
         }
     }
 
     /// This Mac's cursor is hidden over the video only while there is a picture
     /// with the host's in it.
-    fn leave_cursor_to_host(&self, connected: bool) {
-        self.view.set_hide_cursor(connected && !self.keep_cursor);
+    fn leave_cursor_to_host(&self) {
+        let picture = self.link.connected() && self.link.desktop() == Desktop::On;
+        self.view.set_hide_cursor(picture && !self.keep_cursor);
     }
 
-    fn refresh_menus(&self) {
-        let host = self.paused.get() || self.view.window().is_some();
-        self.clipboard.set_usable(host && self.link.clipboard_usable());
-        self.session.show(host, self.link.standby_usable(), self.link.standby());
-    }
-
-    /// Brings the window in line with `Link::standby`, which may have changed
-    /// again since this was called for.
-    pub fn show_standby(&self) {
-        let standby = self.link.standby();
-        let paused = standby != Standby::Off;
-        if paused {
-            self.standby.show(standby);
-            self.status.setStringValue(&NSString::from_str(describe(standby).title));
+    /// The user wants Desktop, or no longer. Holds for the next hosts as well.
+    /// It is never on where nobody can see that.
+    pub fn set_desktop(&self, on: bool) {
+        self.link.set_desktop(on);
+        self.refresh();
+        if on {
+            self.show_window();
         }
-        if self.paused.replace(paused) != paused {
-            if paused {
-                self.view.let_go();
-                self.window.setContentView(Some(&self.standby.view));
-            } else {
-                self.window.setContentView(Some(&self.view));
-                self.window.makeFirstResponder(Some(&self.view));
-                // A connection that ended while it resumed leads here as well.
-                self.leave_cursor_to_host(self.link.connected());
-                self.view.take_over_pointer();
-                self.report_max_resolution();
-            }
-        }
-        self.refresh_menus();
-    }
-
-    /// Shows the video, which the connection to `peer` fills once it is up.
-    pub fn show_video(&self, peer: &str) {
-        *self.peer.borrow_mut() = Some(peer.to_string());
-        self.window.setTitle(&NSString::from_str(&format!("{} — {peer}", super::chrome::NAME)));
-        self.window.setContentView(Some(&self.view));
-        self.window.makeFirstResponder(Some(&self.view));
-        self.report_max_resolution();
-        self.refresh_menus();
-    }
-
-    /// Back to the address field, with why the last attempt failed if it did.
-    pub fn show_form(&self, error: Option<&str>) {
-        self.view.let_go();
-        self.paused.set(false);
-        // The last host's last picture must not greet the next one.
-        // SAFETY: the renderer takes a flush from any thread.
-        unsafe { self.layer.sampleBufferRenderer().flushWithRemovalOfDisplayedImage_completionHandler(true, None) };
-        self.window.setTitle(&NSString::from_str(super::chrome::NAME));
-        // Resize increments replace the video's aspect ratio.
-        self.window.setContentResizeIncrements(NSSize::new(1.0, 1.0));
-        self.window.setContentView(Some(&self.form.view));
-        self.refresh_menus();
-        self.form.show_error(error.unwrap_or(""));
-        self.window.makeFirstResponder(Some(&self.form.field));
-        self.status.setStringValue(ns_string!("Not connected"));
-        self.refresh_host_switch();
     }
 
     /// Keys go to the host again, not to the control just used.
@@ -175,37 +158,50 @@ impl Ui {
         let on = !self.link.clipboard_automatic();
         self.link.set_clipboard_automatic(on);
         self.clipboard.set_automatic(on);
+        self.menu.set_clipboard_automatic(on);
     }
 
-    /// Shows how the host on this Mac stands, as soon as it has said so.
-    pub fn refresh_host_switch(&self) {
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let access = this_mac::access();
-            proxy.on_main(move |ui| {
-                if !ui.host_busy.get() {
-                    ui.form.host.show(&access);
-                }
-            });
-        });
+    /// The window has the keyboard, which Desktop gets if it is shown.
+    pub fn on_key(&self) {
+        self.link.set_desktop_focused(true);
+        match self.face.get() {
+            // The user may come back from System Settings or a terminal.
+            Some(Face::Form) => self.refresh_host_switch(),
+            // Or from having opened something on the host.
+            Some(Face::Windows) if self.link.connected() => self.picker.ask_again(),
+            _ => {}
+        }
     }
 
-    /// The user moved the switch: turns the host on this Mac on or off.
-    pub fn switch_host(&self) {
-        let on = self.form.host.wanted();
-        self.host_busy.set(true);
-        self.form.host.busy(if on { "Turning on…" } else { "Turning off…" });
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let outcome = this_mac::allow(on);
-            let access = this_mac::access();
-            proxy.on_main(move |ui| {
-                ui.host_busy.set(false);
-                match outcome {
-                    Ok(()) => ui.form.host.show(&access),
-                    Err(problem) => ui.form.host.show_problem(&access, &problem),
-                }
-            });
-        });
+    /// The user closes the window. That ends the app, unless remote windows are
+    /// open: then only Desktop goes, and the window with it.
+    pub fn may_close(&self) -> bool {
+        if self.link.open_windows() == 0 {
+            return true;
+        }
+        self.hidden.set(true);
+        self.window.orderOut(None);
+        self.set_desktop(false);
+        false
     }
+
+    /// After `may_close` has hidden it.
+    pub fn bring_window_back(&self) {
+        if self.hidden.get() {
+            self.show_window();
+        }
+    }
+
+    /// In front, wherever it was. Before the app has started it is nowhere.
+    pub fn show_window(&self) {
+        if self.hidden.replace(false) || self.window.isMiniaturized() || self.window.isVisible() {
+            self.window.makeKeyAndOrderFront(None);
+        }
+    }
+}
+
+/// Puts `part` into `area`, from wherever it is.
+pub(super) fn fill(area: &NSView, part: &NSView) {
+    part.setFrame(area.bounds());
+    area.addSubview(part);
 }

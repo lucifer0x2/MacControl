@@ -7,7 +7,7 @@
 //! `resume` during `Pausing` is only noted.
 
 use super::outbox::{Outbox, Way};
-use super::{Link, Ui};
+use super::{Link, Session, Ui};
 use crate::awake::Awake;
 use macremote_proto::{Message, STANDBY_SINCE};
 use std::sync::{Arc, Mutex};
@@ -76,8 +76,8 @@ impl Link {
         let Some(way) = state.way.clone().filter(|_| state.now == Standby::Off) else { return };
         // First, so that nothing of what is sent meanwhile follows the pause.
         self.close_outbox();
+        self.views_paused();
         way.send(&Message::Pause { lock_screen });
-        self.decoding.pause();
         state.now = Standby::Pausing;
         state.resume_wanted = false;
         state.awake = Some(Awake::hold());
@@ -98,14 +98,19 @@ impl Link {
     fn ask_to_resume(&self, state: &mut State) {
         let Some(way) = state.way.clone() else { return };
         let outbox = Outbox::new(way.clone());
-        self.decoding.resume(&outbox, state.first_frame);
-        self.live.lock().unwrap().start_afresh();
-        // The window may have changed meanwhile. Before the rest, so that the
-        // first picture has the right size.
-        let (cap, view_width, view_height) = *self.max_resolution.lock().unwrap();
-        way.send(&Message::MaxResolution { cap, view_width, view_height });
-        way.send(&Message::Resume);
-        *self.outbox.lock().unwrap() = Some(outbox);
+        if self.session() == Session::Views {
+            way.send(&Message::Resume);
+            *self.outbox.lock().unwrap() = Some(outbox);
+            self.views_resumed(way);
+        } else {
+            self.desktop.decoding.resume(&outbox, state.first_frame);
+            self.desktop.figures.lock().unwrap().start_afresh("resumed");
+            // The window may have changed meanwhile. Before the rest, so that
+            // the first picture has the right size.
+            way.send(&self.desktop.ceiling().message());
+            way.send(&Message::Resume);
+            *self.outbox.lock().unwrap() = Some(outbox);
+        }
         let lock_failed = matches!(state.now, Standby::On { lock_failed: true, .. });
         state.now = Standby::Resuming { lock_failed };
         state.resume_wanted = false;
@@ -137,6 +142,7 @@ impl Link {
         state.awake = None;
         self.live.lock().unwrap().locked = locked;
         drop(state);
+        self.views_locked(locked);
         self.clipboard_connected();
         if lock_failed && !locked {
             // The window may have said so only for a moment, or not at all.
@@ -147,7 +153,7 @@ impl Link {
 
     /// The host's screen was locked or unlocked, or is as it was.
     pub(super) fn on_lock_state(&self, locked: bool, ui: &dyn Ui) {
-        self.live.lock().unwrap().locked = locked;
+        let was_locked = std::mem::replace(&mut self.live.lock().unwrap().locked, locked);
         let mut state = self.standby.0.lock().unwrap();
         let before = state.now;
         match &mut state.now {
@@ -159,7 +165,12 @@ impl Link {
             Standby::Off | Standby::Pausing => {}
         }
         let changed = state.now != before;
+        let in_use = state.now == Standby::Off;
         drop(state);
+        if in_use && (self.views_locked(locked) || was_locked != locked) {
+            self.clipboard_follows();
+            ui.views();
+        }
         if changed {
             ui.standby();
         }

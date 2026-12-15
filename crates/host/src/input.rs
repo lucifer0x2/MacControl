@@ -1,13 +1,21 @@
-//! Turns the viewer's input messages into CGEvents posted at the HID tap.
-//! Needs the Accessibility grant; without it the events are silently dropped.
+//! Turns the viewer's input for the desktop into events at the HID tap. Needs
+//! the Accessibility grant; without it the events are silently dropped.
+//!
+//! Input for a single window is in `session::window_input`; both press and
+//! release through `fingers` and post with `hid`.
+
+pub mod fingers;
+pub mod hid;
 
 use crate::log;
-use macremote_proto::{buttons, InputEvent};
-use objc2_core_foundation::{CFRetained, CGPoint};
+use crate::window::Point;
+use fingers::{Fingers, Post};
+use hid::{Hid, LETTER_KEY};
+use macremote_proto::InputEvent;
+use objc2_core_foundation::CGRect;
 use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
-    CGEventType, CGMainDisplayID, CGMouseButton, CGPreflightPostEventAccess, CGRequestPostEventAccess,
-    CGScrollEventUnit,
+    CGDisplayBounds, CGEvent, CGEventSource, CGEventSourceStateID, CGMainDisplayID, CGPreflightPostEventAccess,
+    CGRequestPostEventAccess,
 };
 
 /// Whether this process may post events. `request` also asks the system to
@@ -15,9 +23,6 @@ use objc2_core_graphics::{
 pub fn access_granted(request: bool) -> bool {
     CGPreflightPostEventAccess() || (request && CGRequestPostEventAccess())
 }
-
-/// Any letter key (this is A): only whether it gets a character matters.
-const LETTER_KEY: u16 = 0;
 
 /// Makes key events carry the character they type. A key event takes it from
 /// the keyboard layout when it is created, but only once the process has
@@ -29,124 +34,50 @@ pub fn load_keyboard_layout() {
     let _ = CGEvent::new_keyboard_event(source.as_deref(), LETTER_KEY, true);
 }
 
-pub struct Injector {
-    source: Option<CFRetained<CGEventSource>>,
-    held: u8,
-    /// Keys that are down, in the order they were pressed.
-    keys: Vec<u16>,
-    last: CGPoint,
+/// Posting is asynchronous; the pointer is read back after this long.
+const CHECK_AFTER: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The desktop's hands: what is pressed, and where on the display.
+pub struct Injector<P = Hid> {
+    fingers: Fingers<P>,
+    display: fn() -> CGRect,
     /// Whether this session has looked at what its first pointer event did.
     checked: bool,
 }
 
-/// Posting is asynchronous; the pointer is read back after this long.
-const CHECK_AFTER: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// (bit, CG button, down, up, dragged)
-const BUTTONS: [(u8, CGMouseButton, CGEventType, CGEventType, CGEventType); 3] = [
-    (
-        buttons::LEFT,
-        CGMouseButton::Left,
-        CGEventType::LeftMouseDown,
-        CGEventType::LeftMouseUp,
-        CGEventType::LeftMouseDragged,
-    ),
-    (
-        buttons::RIGHT,
-        CGMouseButton::Right,
-        CGEventType::RightMouseDown,
-        CGEventType::RightMouseUp,
-        CGEventType::RightMouseDragged,
-    ),
-    (
-        buttons::MIDDLE,
-        CGMouseButton::Center,
-        CGEventType::OtherMouseDown,
-        CGEventType::OtherMouseUp,
-        CGEventType::OtherMouseDragged,
-    ),
-];
-
-/// Logs whether a key event made on this thread carries its character (see
-/// `load_keyboard_layout`); the event is not posted.
-fn check_key_characters(source: Option<&CGEventSource>) {
-    let event = CGEvent::new_keyboard_event(source, LETTER_KEY, true);
-    let (mut length, mut text) = (0, [0u16; 4]);
-    // SAFETY: `text` has room for the four units asked for.
-    unsafe { CGEvent::keyboard_get_unicode_string(event.as_deref(), 4, &mut length, text.as_mut_ptr()) };
-    if length > 0 {
-        log::info("input check: key events carry their character");
-    } else {
-        log::warn("input check: key events carry NO character; an input method on this Mac will not act on them");
-    }
-}
-
-/// Keeps `held` in step with a key event. A key that repeats is down once.
-fn note_key(held: &mut Vec<u16>, code: u16, down: bool) {
-    held.retain(|other| *other != code);
-    if down {
-        held.push(code);
-    }
-}
-
 impl Injector {
     pub fn new() -> Injector {
-        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
-        check_key_characters(source.as_deref());
-        Injector { source, held: 0, keys: Vec::new(), last: CGPoint { x: 0.0, y: 0.0 }, checked: false }
+        let display = || CGDisplayBounds(CGMainDisplayID());
+        Injector { fingers: Fingers::new(Hid::new()), display, checked: false }
     }
+}
 
+impl<P: Post> Injector<P> {
     pub fn handle(&mut self, event: InputEvent) {
         match event {
-            InputEvent::Key { code, down, flags } => {
-                note_key(&mut self.keys, code, down);
-                self.key(code, down, flags);
-            }
+            InputEvent::Key { code, down, flags } => self.fingers.key(code, down, flags),
             InputEvent::Pointer { x, y, buttons, clicks } => self.pointer(x, y, buttons, clicks),
-            InputEvent::Scroll { dx, dy, precise } => self.scroll(dx, dy, precise),
+            InputEvent::Scroll { dx, dy, precise } => self.fingers.scroll(dx, dy, precise),
         }
     }
 
     /// Releases every key and button still held, so that neither a pause nor a
-    /// dropped connection leaves the host with a key down or in mid-drag. The
-    /// last key goes first: a modifier is pressed before what it modifies.
+    /// dropped connection leaves the host with a key down or in mid-drag.
     pub fn release_all(&mut self) {
-        for code in std::mem::take(&mut self.keys).into_iter().rev() {
-            self.key(code, false, 0);
-        }
-        if self.held != 0 {
-            let (x, y) = self.normalised(self.last);
+        self.fingers.release_keys();
+        if self.fingers.buttons() != 0 {
+            let (x, y) = self.normalised(self.fingers.at());
             self.pointer(x, y, 0, 1);
         }
     }
 
-    fn key(&self, code: u16, down: bool, flags: u32) {
-        let event = CGEvent::new_keyboard_event(self.source.as_deref(), code, down);
-        CGEvent::set_flags(event.as_deref(), CGEventFlags(flags as u64));
-        CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
-    }
-
-    fn pointer(&mut self, x: f32, y: f32, now_held: u8, clicks: u8) {
-        let bounds = CGDisplayBounds(CGMainDisplayID());
-        let at = CGPoint {
+    fn pointer(&mut self, x: f32, y: f32, buttons: u8, clicks: u8) {
+        let bounds = (self.display)();
+        let at = Point {
             x: bounds.origin.x + (x.clamp(0.0, 1.0) as f64) * (bounds.size.width - 1.0),
             y: bounds.origin.y + (y.clamp(0.0, 1.0) as f64) * (bounds.size.height - 1.0),
         };
-        let changed = now_held ^ self.held;
-        if changed == 0 {
-            let dragging = BUTTONS.iter().find(|b| now_held & b.0 != 0);
-            let (kind, button) = dragging.map_or((CGEventType::MouseMoved, CGMouseButton::Left), |b| (b.4, b.1));
-            self.post_mouse(kind, button, at, 0);
-        } else {
-            for (bit, button, down, up, _) in BUTTONS {
-                if changed & bit != 0 {
-                    let kind = if now_held & bit != 0 { down } else { up };
-                    self.post_mouse(kind, button, at, clicks.max(1));
-                }
-            }
-        }
-        self.held = now_held;
-        self.last = at;
+        self.fingers.pointer(at, buttons, clicks);
         if !self.checked {
             self.checked = true;
             self.check(at);
@@ -156,9 +87,9 @@ impl Injector {
     /// Without the Accessibility grant events are dropped without an error,
     /// so the first pointer event of a session is checked against where the
     /// pointer then is, and the outcome logged.
-    fn check(&self, asked: CGPoint) {
+    fn check(&self, asked: Point) {
         std::thread::sleep(CHECK_AFTER);
-        let now = CGEvent::location(CGEvent::new(None).as_deref());
+        let now = self.fingers.pointer_now();
         let arrived = (now.x - asked.x).abs() <= 2.0 && (now.y - asked.y).abs() <= 2.0;
         let line = format!(
             "input check: pointer asked to {:.0},{:.0} is at {:.0},{:.0}: {}",
@@ -175,26 +106,8 @@ impl Injector {
         }
     }
 
-    fn post_mouse(&self, kind: CGEventType, button: CGMouseButton, at: CGPoint, clicks: u8) {
-        let event = CGEvent::new_mouse_event(self.source.as_deref(), kind, at, button);
-        let e = event.as_deref();
-        CGEvent::set_integer_value_field(e, CGEventField::MouseEventDeltaX, (at.x - self.last.x) as i64);
-        CGEvent::set_integer_value_field(e, CGEventField::MouseEventDeltaY, (at.y - self.last.y) as i64);
-        if clicks > 0 {
-            CGEvent::set_integer_value_field(e, CGEventField::MouseEventClickState, clicks as i64);
-        }
-        CGEvent::post(CGEventTapLocation::HIDEventTap, e);
-    }
-
-    fn scroll(&self, dx: f32, dy: f32, precise: bool) {
-        let unit = if precise { CGScrollEventUnit::Pixel } else { CGScrollEventUnit::Line };
-        let event =
-            CGEvent::new_scroll_wheel_event2(self.source.as_deref(), unit, 2, dy.round() as i32, dx.round() as i32, 0);
-        CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
-    }
-
-    fn normalised(&self, at: CGPoint) -> (f32, f32) {
-        let bounds = CGDisplayBounds(CGMainDisplayID());
+    fn normalised(&self, at: Point) -> (f32, f32) {
+        let bounds = (self.display)();
         (
             ((at.x - bounds.origin.x) / (bounds.size.width - 1.0).max(1.0)) as f32,
             ((at.y - bounds.origin.y) / (bounds.size.height - 1.0).max(1.0)) as f32,
@@ -204,18 +117,65 @@ impl Injector {
 
 #[cfg(test)]
 mod tests {
+    use super::fingers::tests::{point, Recorder};
+    use super::fingers::{Act, Button};
     use super::*;
+    use macremote_proto::buttons::{LEFT, RIGHT};
+    use objc2_core_foundation::{CGPoint, CGSize};
+
+    /// A display left of the origin, 101 by 51 points.
+    fn start() -> (Injector<Recorder>, Recorder) {
+        let recorder = Recorder::default();
+        let display = || CGRect { origin: CGPoint { x: -200.0, y: 10.0 }, size: CGSize { width: 101.0, height: 51.0 } };
+        (Injector { fingers: Fingers::new(recorder.clone()), display, checked: true }, recorder)
+    }
+
+    fn pointer(x: f32, y: f32, buttons: u8, clicks: u8) -> InputEvent {
+        InputEvent::Pointer { x, y, buttons, clicks }
+    }
 
     #[test]
-    fn the_keys_held_are_those_pressed_and_not_released() {
-        let mut held = Vec::new();
-        // Command, then C, which repeats; Shift comes and goes.
-        for (code, down) in [(55, true), (8, true), (8, true), (56, true), (56, false)] {
-            note_key(&mut held, code, down);
+    fn the_desktop_takes_every_event_wherever_it_points() {
+        let (mut injector, recorder) = start();
+        for event in [
+            InputEvent::Key { code: 55, down: true, flags: 0x10_0000 },
+            InputEvent::Key { code: 9, down: true, flags: 0x10_0000 },
+            InputEvent::Key { code: 9, down: false, flags: 0x10_0000 },
+            InputEvent::Key { code: 3, down: false, flags: 0 },
+            pointer(0.5, 0.5, 0, 0),
+            pointer(2.0, -1.0, LEFT, 2),
+            InputEvent::Scroll { dx: 1.5, dy: -2.0, precise: true },
+        ] {
+            injector.handle(event);
         }
-        assert_eq!(held, [55, 8]);
-        note_key(&mut held, 3, false);
-        note_key(&mut held, 55, false);
-        assert_eq!(held, [8]);
+        let key = |code, down, flags| Act::Key { code, down, flags };
+        let (middle, corner) = (point(-150.0, 35.0), point(-100.0, 10.0));
+        assert_eq!(
+            recorder.take(),
+            [
+                key(55, true, 0x10_0000),
+                key(9, true, 0x10_0000),
+                key(9, false, 0x10_0000),
+                key(3, false, 0), // also one whose press came before the session
+                Act::Move { at: middle, by: (-150, 35), held: None },
+                Act::Button { button: Button::Left, down: true, at: corner, by: (50, -25), clicks: 2 },
+                Act::Scroll { at: None, dx: 1.5, dy: -2.0, precise: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn at_the_end_keys_go_up_in_reverse_and_then_the_buttons_where_they_are() {
+        let (mut injector, recorder) = start();
+        injector.handle(InputEvent::Key { code: 55, down: true, flags: 1 });
+        injector.handle(InputEvent::Key { code: 8, down: true, flags: 1 });
+        injector.handle(pointer(0.5, 0.5, LEFT | RIGHT, 1));
+        recorder.take();
+        injector.release_all();
+        let up = |button| Act::Button { button, down: false, at: point(-150.0, 35.0), by: (0, 0), clicks: 1 };
+        let keys = [8, 55].map(|code| Act::Key { code, down: false, flags: 0 });
+        assert_eq!(recorder.take(), [keys[0], keys[1], up(Button::Left), up(Button::Right)]);
+        injector.release_all();
+        assert_eq!(recorder.take(), [], "only once");
     }
 }

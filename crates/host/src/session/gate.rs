@@ -1,4 +1,4 @@
-//! Lets pictures through until it is closed.
+//! Lets pictures through until it is closed, whatever the capture still does.
 
 use std::sync::Mutex;
 

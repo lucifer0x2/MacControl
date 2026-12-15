@@ -97,7 +97,7 @@ fn key(code: u16) -> Message {
 fn decoded_up_to(link: &Link, last: u32) -> Vec<u32> {
     let mut numbers = Vec::new();
     while numbers.last() != Some(&last) {
-        if let super::super::decode::Work::Decode(next) = link.decoding.next() {
+        if let super::super::decode::Work::Decode(next) = link.desktop.decoding.next() {
             numbers.push(next.picture.number);
         }
     }

@@ -11,7 +11,7 @@
 //! recovered from with a small frame made from it instead of a keyframe.
 
 #[cfg(test)]
-mod hw_support;
+pub(crate) mod hw_support;
 #[cfg(test)]
 mod hw_tests;
 mod options;
@@ -21,6 +21,7 @@ mod session;
 
 use crate::cf;
 use crate::log;
+use crate::stage::Encode;
 use block2::RcBlock;
 use objc2_core_foundation::{CFNumber, CFRetained};
 use objc2_core_media::{kCMTimeInvalid, CMSampleBuffer, CMTime};
@@ -31,7 +32,7 @@ use objc2_video_toolbox::{
 use request::{Produced, Requests};
 use session::{close, create_session, set, Session};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,11 +63,15 @@ pub struct Counters {
     pub produced: AtomicU64,
     pub dropped: AtomicU64,
     pub bytes: AtomicU64,
+    /// Pictures in a row that the encoder could not take, since the last frame
+    /// that came out. Frames dropped to keep to the bitrate do not count.
+    pub failures: AtomicU32,
 }
 
-/// The last picture, kept so a keyframe can be made while the screen is still.
+/// A picture that is kept, so that a keyframe can be made while the screen is
+/// still, for example.
 #[derive(Clone)]
-struct Picture(CFRetained<CVPixelBuffer>);
+pub struct Picture(pub CFRetained<CVPixelBuffer>);
 // SAFETY: a pixel buffer is immutable here and reference counted atomically.
 unsafe impl Send for Picture {}
 
@@ -93,27 +98,29 @@ impl Encoder {
         let state = State { session: None, bitrate, fps, last_picture: None, confirmed: Vec::new(), paused: false };
         Encoder { state: Mutex::new(state), requests: Arc::default(), counters: Arc::default(), sink, chroma_444 }
     }
+}
 
-    pub fn counters(&self) -> Arc<Counters> {
+impl Encode for Encoder {
+    fn counters(&self) -> Arc<Counters> {
         self.counters.clone()
     }
 
-    pub fn request_keyframe(&self) {
+    fn request_keyframe(&self) {
         self.requests.want_keyframe();
     }
 
     /// Asks for a frame the viewer can show although it lost earlier ones.
-    pub fn request_recovery(&self) {
+    fn request_recovery(&self) {
         self.requests.want_recovery();
     }
 
     /// The viewer holds the frame that carried this token; the encoder may
     /// use it as the reference of a recovery frame from now on.
-    pub fn acknowledge(&self, ltr_token: i64) {
+    fn acknowledge(&self, ltr_token: i64) {
         self.state.lock().unwrap().confirmed.push(ltr_token);
     }
 
-    pub fn set_bitrate(&self, bitrate: u32) {
+    fn set_bitrate(&self, bitrate: u32) {
         let mut state = self.state.lock().unwrap();
         state.bitrate = bitrate;
         if let Some(session) = &state.session {
@@ -122,7 +129,7 @@ impl Encoder {
         }
     }
 
-    pub fn set_fps(&self, fps: u32) {
+    fn set_fps(&self, fps: u32) {
         let mut state = self.state.lock().unwrap();
         state.fps = fps;
         if let Some(session) = &state.session {
@@ -131,16 +138,20 @@ impl Encoder {
         }
     }
 
+    fn forget_picture(&self) {
+        self.state.lock().unwrap().last_picture = None;
+    }
+
     /// Forgets the last picture and takes none until `resume`. What comes out
     /// then starts with a keyframe and new parameter sets.
-    pub fn pause(&self) {
+    fn pause(&self) {
         let mut state = self.state.lock().unwrap();
         state.paused = true;
         state.last_picture = None;
         close(state.session.take());
     }
 
-    pub fn resume(&self) {
+    fn resume(&self) {
         self.state.lock().unwrap().paused = false;
     }
 
@@ -148,7 +159,7 @@ impl Encoder {
     /// keyframe or recovery would wait for the next change. Call this
     /// regularly: it encodes the last picture again when one is wanted and
     /// nothing is moving.
-    pub fn encode_again_if_requested(&self, capture_us: u64) {
+    fn encode_again_if_requested(&self, capture_us: u64) {
         if !self.requests.pending() {
             return;
         }
@@ -161,7 +172,7 @@ impl Encoder {
     }
 
     /// Submits one picture. Called on the capture queue.
-    pub fn encode(&self, image: &CVPixelBuffer, capture_us: u64) {
+    fn encode(&self, image: &CVPixelBuffer, capture_us: u64) {
         let size = (CVPixelBufferGetWidth(image) as u32, CVPixelBufferGetHeight(image) as u32);
         let mut state = self.state.lock().unwrap();
         if state.paused {
@@ -174,6 +185,7 @@ impl Encoder {
                 Ok(vt) => state.session = Some(Session { vt, size }),
                 Err(status) => {
                     log::warn(&format!("cannot create HEVC session {}x{}: {status}", size.0, size.1));
+                    self.counters.failures.fetch_add(1, Relaxed);
                     return;
                 }
             }
@@ -195,11 +207,15 @@ impl Encoder {
             match frame {
                 Some(frame) => {
                     counters.produced.fetch_add(1, Relaxed);
+                    counters.failures.store(0, Relaxed);
                     counters.bytes.fetch_add(frame.data.len() as u64, Relaxed);
                     sink(frame);
                 }
                 None => {
                     counters.dropped.fetch_add(1, Relaxed);
+                    if status != 0 {
+                        counters.failures.fetch_add(1, Relaxed);
+                    }
                 }
             }
         });
@@ -219,6 +235,7 @@ impl Encoder {
             // For example an invalid session after sleep: start over on the next picture.
             log::warn(&format!("encode failed: {status}; recreating the session"));
             self.requests.finish(force, None);
+            self.counters.failures.fetch_add(1, Relaxed);
             close(state.session.take());
         }
     }

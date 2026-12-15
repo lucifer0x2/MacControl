@@ -2,15 +2,13 @@
 //! host is locked, and the way back. The video's view is out of the window
 //! meanwhile, so neither keys nor pointer get to it.
 
+use super::panel::{centred, heading, rect};
 use super::Delegate;
 use crate::net::Standby;
 use objc2::rc::Retained;
-use objc2::{sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSButton, NSColor,
-    NSFont, NSTextAlignment, NSTextField, NSView,
-};
-use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
+use objc2::{sel, MainThreadMarker};
+use objc2_app_kit::{NSButton, NSColor, NSTextAlignment, NSTextField, NSView};
+use objc2_foundation::{ns_string, NSSize, NSString};
 
 const PANEL: NSSize = NSSize { width: 420.0, height: 150.0 };
 const BUTTON: NSSize = NSSize { width: 120.0, height: 32.0 };
@@ -24,33 +22,15 @@ pub(super) struct StandbyView {
 
 impl StandbyView {
     pub fn new(mtm: MainThreadMarker, delegate: &Delegate) -> StandbyView {
-        let at = |x: f64, y: f64, width: f64, height: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
-        let whole = at(0.0, 0.0, PANEL.width, PANEL.height);
-        let view = NSView::initWithFrame(NSView::alloc(mtm), whole);
-        // The window is black, so the dark look keeps the text readable.
-        // SAFETY: reading a constant.
-        if let Some(dark) = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) {
-            view.setAppearance(Some(&dark));
-        }
-        // A panel of fixed size that stays in the middle of the window.
-        let panel = NSView::initWithFrame(NSView::alloc(mtm), whole);
-        panel.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewMinXMargin
-                | NSAutoresizingMaskOptions::ViewMaxXMargin
-                | NSAutoresizingMaskOptions::ViewMinYMargin
-                | NSAutoresizingMaskOptions::ViewMaxYMargin,
-        );
-        view.addSubview(&panel);
-
-        let title = NSTextField::labelWithString(ns_string!(""), mtm);
-        title.setFont(Some(&NSFont::boldSystemFontOfSize(17.0)));
+        let (view, panel) = centred(mtm, PANEL);
+        let title = heading(mtm, "");
         title.setAlignment(NSTextAlignment::Center);
-        title.setFrame(at(0.0, 122.0, PANEL.width, 24.0));
+        title.setFrame(rect(0.0, 122.0, PANEL.width, 24.0));
         panel.addSubview(&title);
 
         let detail = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
         detail.setAlignment(NSTextAlignment::Center);
-        detail.setFrame(at(0.0, 52.0, PANEL.width, 60.0));
+        detail.setFrame(rect(0.0, 52.0, PANEL.width, 60.0));
         panel.addSubview(&detail);
 
         // SAFETY: the delegate implements both selectors and outlives the buttons.
@@ -60,8 +40,8 @@ impl StandbyView {
             (button(ns_string!("Resume"), sel!(resumeSession:)), button(ns_string!("Disconnect"), sel!(disconnect:)))
         };
         let middle = PANEL.width / 2.0;
-        disconnect.setFrame(at(middle - BUTTON.width - 5.0, 4.0, BUTTON.width, BUTTON.height));
-        resume.setFrame(at(middle + 5.0, 4.0, BUTTON.width, BUTTON.height));
+        disconnect.setFrame(rect(middle - BUTTON.width - 5.0, 4.0, BUTTON.width, BUTTON.height));
+        resume.setFrame(rect(middle + 5.0, 4.0, BUTTON.width, BUTTON.height));
         resume.setKeyEquivalent(ns_string!("\r"));
         panel.addSubview(&disconnect);
         panel.addSubview(&resume);

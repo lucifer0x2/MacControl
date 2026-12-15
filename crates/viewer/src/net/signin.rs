@@ -70,7 +70,7 @@ mod tests {
     fn one_attempt_opens_one_tab_and_only_while_the_host_is_wanted() {
         let (browser, target) = (Arc::new(Browser::default()), Arc::new(Target::default()));
         let route = Route { peer: "a@b".into(), remote_command: "x".into(), options: Default::default() };
-        target.set(Some(route), false);
+        target.set(Some(Arc::new(route)), false);
         let attempt = SignIn::new(browser.clone(), target.clone(), target.wait().generation);
         assert!(!attempt.left_open());
         attempt.sign_in("https://one");

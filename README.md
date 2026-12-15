@@ -8,7 +8,7 @@ and no account.
 
 | | |
 | --- | --- |
-| What it is | Remote desktop: screen sharing, keyboard, pointer, text clipboard |
+| What it is | Remote desktop: screen sharing, keyboard, pointer, text clipboard. Also a single window of the other Mac, next to the desktop or without it; see [Remote windows](#remote-windows) |
 | Platforms | macOS 14 or later on Apple silicon, at both ends |
 | Language | Rust, native macOS frameworks through `objc2`; no Electron, no web view |
 | Video | HEVC in hardware (ScreenCaptureKit, VideoToolbox); resolution, frame rate and bitrate follow the network |
@@ -65,6 +65,29 @@ pause button in the title bar. The video stops, nothing you type or copy goes ov
 go to sleep while the two Macs stay awake. **Resume** goes on at once over the same connection; a locked
 host stays locked until you type its password. Closing the lid, a Mac that sleeps, or another network ends
 the connection, and you connect again. Both Macs need a version that can pause.
+
+### Remote windows
+
+> [!NOTE]
+> New and not in a release yet. It has been tested on one Mac with synthetic windows, not between two Macs.
+
+Open one window of the other Mac as a window of its own here, with that app's icon, marked with a small
+MacControl icon, in the Dock and in ⌘Tab. Both Macs need a version that knows how.
+
+- Choose **Open Remote Window…** from the session button or the Session menu, search by app or title and
+  open one. With **Remote Desktop** switched off, in the form or in the same menu, the list is in the main
+  window and nothing of the desktop is captured or sent. The switch works at any time, over the same
+  connection, and leaves an open remote window alone.
+- It is the real window over there: opening it here, switching to it or clicking in it brings it to the front
+  on the other Mac, and resizing resizes it. The clipboard is that of the whole Mac.
+- ⌘Q and the red button only close the view here. ⌘H, ⌥⌘H, ⌘M and ⌘` stay here too, and so does ⌘Q with
+  any other modifier, which does nothing. All other shortcuts go to the window; ⌘W closes it there.
+- Dialogs and menus of the app are not in the picture yet. While one is open the window says so and takes no
+  keys; switch Remote Desktop on to answer it.
+- When the other Mac is locked, the window is blank until somebody unlocks it. Remote Desktop, switched on by
+  you, shows the lock screen.
+- One window at a time, from the main display and the current Space. Minimized, hidden and full-screen
+  windows, password managers and windows without a title are not offered.
 
 On the command line the controlled Mac is managed with `macremote-host on`, `off` and `status`, inside
 `~/Applications/MacRemoteHost.app/Contents/MacOS`.
@@ -193,13 +216,15 @@ The host listens on no network port. While it is switched off, nothing runs.
 | Path | Content |
 | --- | --- |
 | `crates/host` | `macremote-host`: capture, encoding, input injection, LaunchAgent |
-| `crates/viewer` | `macremote-viewer`: window, decoding, input |
+| `crates/viewer` | `macremote-viewer`: window, decoding, input; `macremote-window`: one remote window |
+| `crates/e2e` | Tests that run host and viewer together |
 | `crates/transport` | STUN, hole punching, signalling, QUIC, packet pacing |
 | `crates/proto` | Wire messages and frame assembly; no macOS code |
 | `crates/clipboard` | Clipboard access for both sides |
 | `tools/natprobe` | Python tool that classifies NATs and measures paths |
 | `scripts` | Build, sign, deploy, measure |
 | [docs/screenshare-plan.md](docs/screenshare-plan.md) | Design, measurements, and what has not been verified |
+| [docs/remote-windows.md](docs/remote-windows.md) | The same for remote windows |
 | [AGENTS.md](AGENTS.md) | Rules and commands for coding agents; useful to people as well |
 | [PLAN.md](PLAN.md) | Requirements, milestones, open decisions |
 

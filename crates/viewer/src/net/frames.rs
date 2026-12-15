@@ -13,19 +13,25 @@ use std::time::{Duration, Instant};
 
 /// Events taken in before the sequencer is asked what to do: after an outage
 /// many arrive at once, and it decides better knowing all of them.
-const MAX_EVENTS_PER_ROUND: usize = 256;
+pub(super) const MAX_EVENTS_PER_ROUND: usize = 256;
 /// For measurements: overrides how far behind the picture may fall before
 /// the host is asked to skip ahead, in milliseconds.
 const BEHIND_VARIABLE: &str = "MACREMOTE_BEHIND_MS";
 /// A gap between frames this long is traced when the frame after it comes.
 const PAUSE_MS: u64 = 100;
 
+/// The waits to go by on a path with this round-trip time.
+pub(super) fn timing_now(round_trip_ms: u64) -> Timing {
+    let behind_ms = std::env::var(BEHIND_VARIABLE).ok().and_then(|value| value.parse::<u64>().ok());
+    let timing = Timing::for_round_trip(round_trip_ms);
+    Timing { behind_ms: behind_ms.unwrap_or(timing.behind_ms), ..timing }
+}
+
 impl Link {
     /// Hands frames to the decoder until the connection ends.
     pub(super) fn read_frames(&self, receiver: FrameReceiver, epoch: Instant) {
         let mut sequencer = Sequencer::new(Timing::default());
         let mut first_frame = Some(0);
-        let behind_ms = std::env::var(BEHIND_VARIABLE).ok().and_then(|value| value.parse::<u64>().ok());
         let trace = std::env::var_os(TRACE_VARIABLE).is_some();
         let mut round_trip_read: Option<Instant> = None;
         let (mut last_frame_ms, mut last_trace_ms) = (0u64, 0u64);
@@ -33,9 +39,8 @@ impl Link {
         loop {
             if round_trip_read.is_none_or(|at| at.elapsed() >= ROUND_TRIP_EVERY) {
                 round_trip_read = Some(Instant::now());
-                if let Some(handle) = self.handle.lock().unwrap().as_ref() {
-                    let timing = Timing::for_round_trip(handle.report().rtt.as_millis() as u64);
-                    sequencer.set_timing(Timing { behind_ms: behind_ms.unwrap_or(timing.behind_ms), ..timing });
+                if let Some(round_trip_ms) = self.round_trip_ms() {
+                    sequencer.set_timing(timing_now(round_trip_ms));
                 }
             }
             let busy = first_frame.is_some() && sequencer.waiting();
@@ -77,7 +82,7 @@ impl Link {
                             eprintln!("{now_ms} ms: frame {number} {kind:?} after {} ms", now_ms - last_frame_ms);
                         }
                         last_frame_ms = now_ms;
-                        self.pass_on(frame, epoch);
+                        self.desktop.pass_on(None, frame, epoch);
                     }
                     Step::Stop { stream } => receiver.stop(stream),
                     Step::Recover { from } => {
@@ -97,7 +102,7 @@ impl Link {
             }
             let lost = sequencer.take_lost();
             if lost > 0 {
-                self.live.lock().unwrap().tracker.on_losses(lost, 0);
+                self.desktop.figures.lock().unwrap().tracker.on_losses(lost, 0);
             }
         }
     }

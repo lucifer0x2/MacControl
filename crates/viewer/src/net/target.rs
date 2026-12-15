@@ -3,8 +3,8 @@
 //! Disconnect. Every change has a new generation number, so the reader
 //! thread can tell that what it is doing is no longer wanted.
 
-use super::Route;
-use std::sync::{Condvar, Mutex};
+use super::Dial;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -19,9 +19,9 @@ struct State {
     generation: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Wanted {
-    pub route: Route,
+    pub route: Arc<dyn Dial>,
     pub generation: u64,
     /// Keep trying when the first attempt fails. Without it a failed first
     /// attempt is reported and given up: the address may be wrong.
@@ -30,7 +30,7 @@ pub struct Wanted {
 
 impl Target {
     /// Connect to `route`, or with `None` to nothing.
-    pub fn set(&self, route: Option<Route>, retry: bool) {
+    pub fn set(&self, route: Option<Arc<dyn Dial>>, retry: bool) {
         let mut state = self.state.lock().unwrap();
         state.generation += 1;
         let generation = state.generation;
@@ -48,6 +48,10 @@ impl Target {
     /// Whether `generation` is still what is wanted, and was not given up.
     pub fn holds(&self, generation: u64) -> bool {
         self.state.lock().unwrap().wanted.as_ref().is_some_and(|wanted| wanted.generation == generation)
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.state.lock().unwrap().wanted.is_some()
     }
 
     /// Waits `timeout` unless something else is wanted first. Returns whether it
@@ -76,11 +80,11 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Route;
     use super::*;
-    use std::sync::Arc;
 
-    fn route(peer: &str) -> Route {
-        Route { peer: peer.into(), remote_command: "x".into(), options: Default::default() }
+    fn route(peer: &str) -> Arc<dyn Dial> {
+        Arc::new(Route { peer: peer.into(), remote_command: "x".into(), options: Default::default() })
     }
 
     #[test]
@@ -91,7 +95,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         target.set(Some(route("a@b")), false);
         let wanted = reader.join().unwrap();
-        assert_eq!((wanted.route.peer.as_str(), wanted.retry), ("a@b", false));
+        assert_eq!((wanted.route.host(), wanted.retry), ("a@b", false));
         assert!(target.holds(wanted.generation));
 
         // Disconnect cuts a pause short.
@@ -111,7 +115,8 @@ mod tests {
         let old = target.wait();
         target.set(Some(route("new")), false);
         target.give_up(old.generation);
-        assert_eq!(target.wait().route.peer, "new");
+        assert!(target.is_set());
+        assert_eq!(target.wait().route.host(), "new");
         let new = target.wait();
         target.give_up(new.generation);
         assert!(target.pause(new.generation, Duration::from_millis(1)), "nothing changed the generation");
@@ -124,6 +129,6 @@ mod tests {
         target.set(Some(route("a@b")), false);
         let generation = target.wait().generation;
         target.give_up(generation);
-        assert!(!target.holds(generation));
+        assert!(!target.holds(generation) && !target.is_set());
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::message::{buttons, InputEvent};
+use crate::message::{buttons, Feedback, InputEvent, MaxRes, NoClipboard, MAX_CLIPBOARD_LEN};
 
 fn samples() -> Vec<Message> {
     vec![

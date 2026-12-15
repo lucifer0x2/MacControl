@@ -15,6 +15,7 @@ objc2.workspace = true
 block2.workspace = true
 dispatch2.workspace = true
 objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 objc2-core-media.workspace = true
@@ -22,3 +23,10 @@ objc2-core-video.workspace = true
 objc2-video-toolbox.workspace = true
 objc2-screen-capture-kit.workspace = true
 objc2-io-kit.workspace = true
+
+[dev-dependencies]
+macremote-transport = { workspace = true, features = ["loopback"] }
+
+[features]
+# A made-up Mac to run sessions on, for the tests of other crates.
+synthetic = []

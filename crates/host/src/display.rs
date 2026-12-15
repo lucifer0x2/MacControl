@@ -6,17 +6,26 @@
 //! `CGDisplayCopyDisplayMode` gives it nothing for a display that appeared
 //! after its own start; a process started later reads it without trouble. The
 //! host runs for days, so it leaves the reading to a fresh copy of itself.
+//!
+//! Only `macremote-host` can do that. A copy of any other program that uses this
+//! library, such as one that tests a session, would not print a size but start
+//! its own work once more; there the size is read in place.
 
 use crate::log;
-use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplayID};
+use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayIsAsleep, CGDisplayMode, CGMainDisplayID};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 /// The command under which this program prints the size and exits.
 pub const SIZE_COMMAND: &str = "display-size";
-/// While one display takes over from another there may be none for a moment.
-const SIZE_WAIT: Duration = Duration::from_secs(5);
-const SIZE_RETRY: Duration = Duration::from_millis(250);
+
+/// Whether a copy of this program prints the size when asked for `SIZE_COMMAND`.
+static ANSWERS: AtomicBool = AtomicBool::new(false);
+
+/// Says that this program is the one that handles `SIZE_COMMAND`.
+pub fn this_program_answers() {
+    ANSWERS.store(true, SeqCst);
+}
 
 /// Changes when another display becomes the main one.
 pub fn main_id() -> u32 {
@@ -25,6 +34,9 @@ pub fn main_id() -> u32 {
 
 /// Pixel size of the main display's current mode, as a new process sees it.
 pub fn size() -> Option<(u32, u32)> {
+    if !ANSWERS.load(SeqCst) {
+        return size_seen_here();
+    }
     let asked = std::env::current_exe()
         .and_then(|program| Command::new(program).arg(SIZE_COMMAND).stdin(Stdio::null()).output())
         .map_err(|error| log::warn(&format!("cannot run {SIZE_COMMAND}: {error}")));
@@ -34,16 +46,9 @@ pub fn size() -> Option<(u32, u32)> {
     }
 }
 
-/// `size`, waiting a little for a display to be there.
-pub fn size_when_there() -> Option<(u32, u32)> {
-    let deadline = Instant::now() + SIZE_WAIT;
-    loop {
-        let size = size();
-        if size.is_some() || Instant::now() >= deadline {
-            return size;
-        }
-        std::thread::sleep(SIZE_RETRY);
-    }
+/// Whether there is a display that is not asleep.
+pub fn awake() -> bool {
+    !CGDisplayIsAsleep(main_id()) && size().is_some()
 }
 
 /// What `SIZE_COMMAND` runs.

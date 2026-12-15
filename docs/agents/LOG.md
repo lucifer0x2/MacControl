@@ -192,6 +192,40 @@
 - Checks: the zip downloaded from the release has the right checksum and signature; the host in it meets the designated
   requirement of the installed ones; neither program names the builder's home or user.
 
+### Remote windows research — 2026-12-15
+
+- Compare Wormhole's window and Dock behavior with MacControl and plan remote windows with the
+  original app icon and a MacControl badge in the lower right. Research and planning only.
+- Result: [proposal and verification plan](../../tasks/remote-windows.md) indexed in `PLAN.md`.
+  Verify separate Dock and Command-Tab entries and reliable window targeting before implementation.
+- `git diff --check -- PLAN.md docs/agents/LOG.md` was clean. An inline `/usr/bin/python3` check
+  passed for whitespace and all six local links in the two plan files. No code changed. Wormhole
+  was researched from public documentation. No prototype, Rust tests or real-pair checks were run.
+
+### Remote windows implementation handoff — 2026-12-15
+
+- Make concurrent Desktop and Window use and an independent Desktop off switch explicit requirements
+  in the task. Prepare the handoff only.
+- Updated [the task](../../tasks/remote-windows.md) and `PLAN.md`. The first release covers one
+  remote window alongside Desktop, starting with Desktop off and toggling it on the same connection.
+- `git diff --check -- PLAN.md docs/agents/LOG.md` and an inline `/usr/bin/python3` check of
+  whitespace and seven local links passed. Documentation only. No Rust or real-pair tests run.
+
+### Local-only handoff — 2026-12-15
+
+- Assess how a fresh session can work without the other Mac's password. Added a
+  [local-only run](../../tasks/remote-windows.md#local-implementation-while-the-user-is-away)
+  to the task. Reviewed SSH setup and the lock-screen workflow. No connection or implementation
+  session was started. Real-pair checks remain pending.
+
+### Local test coverage with the other Mac locked — 2026-12-15
+
+- Clarified P0 through P3 local testing in [the handoff](../../tasks/remote-windows.md).
+  The sandbox initially blocked local UDP and pixel buffer creation. Outside it,
+  `cargo test --locked --offline -p macremote-transport --lib quic::` passed 9 tests and
+  `cargo test --locked --offline -p macremote-host -- --ignored encoder::hw_tests::hw_ --test-threads=1`
+  passed 3. These cover the existing components. No remote connection or new feature tests.
+
 ### The app is called MacControl — 2026-12-15
 
 - On the user's request, on `feat/maccontrol-name`: the app's file, window, menus, messages, the release zip and its title.
@@ -201,3 +235,28 @@
 - Checks: 264 unit tests, clippy and format; the signed app was opened with a home folder of its own, where Dock, window
   and menu say MacControl. `docs/images/main-window.png` is new, `connected.jpg` still shows the old name.
 - The version goes to 0.2.1, for a release under the new name: built on the user's Mac once the branch is merged.
+
+### Remote windows, P0 to P3, local run — 2026-12-15
+
+- Assigned by the user for a run without the other Mac: implement [the task](../../tasks/remote-windows.md) through P3 with
+  a team of subagents on `feat/remote-windows`, nothing committed. Design in [remote-windows.md](../remote-windows.md).
+- This Mac's screen is locked too and the shell has neither Screen Recording nor Accessibility, so capture, focus and input
+  into real windows can only be tried as far as that allows.
+- Baseline before any change: 264 unit tests and the 3 hardware encoder tests pass.
+- Result: P0 to P3 are built: views in signalling and protocol (Hello 6, legacy sessions stay 5), the host session with any
+  number of views, the viewer with the Desktop switch and the picker, the local window program, window input, and
+  `crates/e2e`. Two reviews in two rounds; what they found is fixed, each with a regression test.
+- Checks on the final tree, from an empty target folder: 822 tests by default, 3 hardware encoder tests and 54 end-to-end
+  tests with hardware HEVC pass; clippy and format clean. An ad-hoc signed app verifies with `--strict --deep`.
+- Stopped at the usage limit. Not run: the release-build measurements (`measures.rs`), the long typing test in
+  `crates/e2e/tests/together/typing.rs` against the final tree, and a third review of the last typing fixes.
+- Blocked: signing with the real certificate waits for a keychain dialog, so nothing ran with the host's permissions.
+- Open: everything under "Not checked" in [remote-windows.md](../remote-windows.md), first `window-check.sh`.
+
+### Remote windows committed and pushed — 2026-12-15
+
+- On the user's request the work on `feat/remote-windows` is committed and pushed, without a PR. The code is the tree of
+  the final check above; two older stashes on other branches were left alone, as their content is already in the docs.
+- Checks: format and clippy clean. 8 timing tests failed here (7 in `macremote-host --lib`, one in `crates/e2e`), each over its time
+  limit: this session's processes got late timers, a 20 ms sleep took about 135 ms,
+  while the screen was locked. Run them again on an unlocked Mac before a PR.

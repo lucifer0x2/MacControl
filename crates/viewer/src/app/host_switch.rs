@@ -1,6 +1,7 @@
 //! The part of the form that is about this Mac: a switch that lets others
 //! control it, and what the host says about that.
 
+use super::panel::rect;
 use super::Delegate;
 use crate::this_mac::{Access, Report};
 use objc2::rc::Retained;
@@ -9,7 +10,7 @@ use objc2_app_kit::{
     NSAccessibility, NSBox, NSBoxType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSSwitch,
     NSTextField, NSView,
 };
-use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{ns_string, NSString};
 
 pub(super) const HEIGHT: f64 = 108.0;
 
@@ -21,8 +22,7 @@ pub(super) struct HostSwitch {
 impl HostSwitch {
     /// Fills the lowest `HEIGHT` points of `panel`.
     pub fn new(mtm: MainThreadMarker, delegate: &Delegate, panel: &NSView, width: f64) -> HostSwitch {
-        let at = |x: f64, y: f64, width: f64, height: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
-        let line = NSBox::initWithFrame(NSBox::alloc(mtm), at(0.0, HEIGHT - 1.0, width, 1.0));
+        let line = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.0, HEIGHT - 1.0, width, 1.0));
         line.setBoxType(NSBoxType::Separator);
         panel.addSubview(&line);
 
@@ -32,10 +32,10 @@ impl HostSwitch {
 
         let title = NSTextField::labelWithString(ns_string!("Allow this Mac to be controlled"), mtm);
         title.setFont(Some(&NSFont::boldSystemFontOfSize(NSFont::systemFontSize())));
-        title.setFrame(at(0.0, HEIGHT - 42.0, width - size.width - 10.0, 20.0));
+        title.setFrame(rect(0.0, HEIGHT - 42.0, width - size.width - 10.0, 20.0));
         panel.addSubview(&title);
 
-        switch.setFrame(at(width - size.width, HEIGHT - 32.0 - size.height / 2.0, size.width, size.height));
+        switch.setFrame(rect(width - size.width, HEIGHT - 32.0 - size.height / 2.0, size.width, size.height));
         switch.setAccessibilityLabel(Some(ns_string!("Allow this Mac to be controlled")));
         // SAFETY: the delegate implements the selector and outlives the switch.
         unsafe {
@@ -46,7 +46,7 @@ impl HostSwitch {
 
         let detail = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
         detail.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
-        detail.setFrame(at(0.0, 0.0, width, HEIGHT - 50.0));
+        detail.setFrame(rect(0.0, 0.0, width, HEIGHT - 50.0));
         panel.addSubview(&detail);
 
         let this = HostSwitch { switch, detail };

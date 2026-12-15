@@ -3,14 +3,17 @@
 
 use super::slot::Slot;
 use super::{Sequencer, Step};
-use crate::video::FrameKind;
+use crate::video::{FrameInfo, FrameKind};
 
 impl Sequencer {
     /// The oldest wanted frame can never be shown: its stream was abandoned,
-    /// or it is a delta frame that does not follow what was shown.
+    /// or it is a delta frame that does not follow what was shown, nor what
+    /// an older stream may still turn out to bring.
     pub(super) fn head_is_hopeless(&self) -> bool {
-        let Some(head) = self.slots.values().next() else { return false };
-        head.dead || head.header.is_some_and(|h| h.info.kind == FrameKind::Delta && !self.follows(&h.info))
+        let Some((stream, head)) = self.slots.first_key_value() else { return false };
+        let may_be_preceded = self.unclaimed.is_some_and(|unclaimed| unclaimed < *stream);
+        let orphan = |info: &FrameInfo| info.kind == FrameKind::Delta && !self.follows(info) && !may_be_preceded;
+        head.dead || head.header.is_some_and(|header| orphan(&header.info))
     }
 
     /// Lets go of every frame that cannot be shown any more. What stays: from
@@ -19,10 +22,11 @@ impl Sequencer {
     pub(super) fn break_chain(&mut self) {
         self.intact = false;
         let restart = self.slots.iter().find(|(_, slot)| slot.restarts()).map(|(stream, _)| *stream);
-        let next_number = self.next_number;
+        let (next_number, unclaimed) = (self.next_number, self.unclaimed);
         let mut may_start_a_chain = false;
         let stops = &mut self.stops;
         self.slots.retain(|stream, slot| {
+            may_start_a_chain |= unclaimed.is_some_and(|unclaimed| unclaimed < *stream);
             let keep = !slot.dead
                 && restart.is_none_or(|restart| *stream >= restart)
                 && match slot.header {

@@ -8,6 +8,7 @@
 //! The viewer calls [`offer`], the host [`answer`]; both get a [`Connection`]
 //! whose reader and writer block like a socket's, with unreliable datagrams,
 //! a stream per frame and a way for large data nobody waits for next to them.
+//! [`Views`] says whether it is to carry several pictures side by side.
 
 mod bulk;
 mod congestion;
@@ -15,6 +16,8 @@ mod conn;
 mod datagram;
 mod frames;
 pub mod local;
+#[cfg(any(test, feature = "loopback"))]
+pub mod loopback;
 mod nat;
 mod pacer;
 mod path;
@@ -27,15 +30,17 @@ mod secure;
 mod signal;
 pub mod ssh;
 mod stun;
+mod views;
 
 pub use bulk::{BulkReader, BulkWriter};
 pub use congestion::Algorithm;
 pub use conn::{Connection, Handle, PathReport, Reader, Writer};
 pub use datagram::Datagrams;
-pub use frames::{FrameEvent, FrameReceiver, FrameStreams, Sent};
+pub use frames::{FrameEvent, FrameLane, FrameReceiver, FrameStreams, Sent};
 pub use path::PathOptions;
 pub use quic::Tuning;
 pub use signal::Channel;
+pub use views::{Views, ViewsMissing};
 
 use path::Side;
 use signal::{Signal, VERSION};
@@ -49,6 +54,7 @@ const READY_WAIT: Duration = Duration::from_secs(20);
 pub struct Options {
     pub path: PathOptions,
     pub tuning: Tuning,
+    pub views: Views,
 }
 
 /// Viewer side. `log` receives one line per step.
@@ -62,19 +68,20 @@ pub fn offer(mut channel: Channel, options: &Options, log: &dyn Fn(&str)) -> io:
 
 fn offer_steps(channel: &mut Channel, options: &Options, log: &dyn Fn(&str)) -> io::Result<Connection> {
     let (nonce, token) = (random::bytes(), random::bytes());
-    channel.send(&Signal::Offer { version: VERSION, nonce, token })?;
-    let fingerprint = match channel.receive(HELLO_WAIT, "answer")? {
-        Signal::Answer { version: VERSION, fingerprint } => fingerprint,
+    channel.send(&Signal::Offer { version: VERSION, nonce, token, views: options.views.offered() })?;
+    let (fingerprint, theirs) = match channel.receive(HELLO_WAIT, "answer")? {
+        Signal::Answer { version: VERSION, fingerprint, views } => (fingerprint, views),
         Signal::Answer { version, .. } => return Err(version_mismatch(version)),
         _ => return Err(io::Error::other("expected the host's answer")),
     };
+    let views = options.views.agreed(theirs)?;
     let (socket, peer) = path::open(channel, Side::Viewer, &nonce, &options.path, log)?;
     log(&format!("direct path to {peer}"));
     // The host says so once it listens; connecting earlier only costs retries.
     let Signal::Path { .. } = channel.receive(READY_WAIT, "ready signal")? else {
         return Err(io::Error::other("expected the host to report its path"));
     };
-    quic::dial(socket, peer, fingerprint, token, options.tuning)
+    Ok(quic::dial(socket, peer, fingerprint, token, options.tuning)?.with_views(views))
 }
 
 /// Host side.
@@ -87,16 +94,18 @@ pub fn answer(mut channel: Channel, options: &Options, log: &dyn Fn(&str)) -> io
 }
 
 fn answer_steps(channel: &mut Channel, options: &Options, log: &dyn Fn(&str)) -> io::Result<Connection> {
-    let (nonce, token) = match channel.receive(HELLO_WAIT, "offer")? {
-        Signal::Offer { version: VERSION, nonce, token } => (nonce, token),
+    let (nonce, token, theirs) = match channel.receive(HELLO_WAIT, "offer")? {
+        Signal::Offer { version: VERSION, nonce, token, views } => (nonce, token, views),
         Signal::Offer { version, .. } => return Err(version_mismatch(version)),
         _ => return Err(io::Error::other("expected the viewer's offer")),
     };
+    let views = options.views.agreed(theirs)?;
     let identity = secure::Identity::generate()?;
-    channel.send(&Signal::Answer { version: VERSION, fingerprint: identity.fingerprint() })?;
+    channel.send(&Signal::Answer { version: VERSION, fingerprint: identity.fingerprint(), views })?;
     let (socket, peer) = path::open(channel, Side::Host, &nonce, &options.path, log)?;
     log(&format!("direct path to {peer}"));
-    quic::serve(socket, identity, token, options.tuning, || channel.send(&Signal::Path { peer }))
+    let connection = quic::serve(socket, identity, token, options.tuning, || channel.send(&Signal::Path { peer }))?;
+    Ok(connection.with_views(views))
 }
 
 fn version_mismatch(theirs: u32) -> io::Error {

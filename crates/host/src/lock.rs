@@ -23,15 +23,6 @@ pub fn is_locked() -> bool {
     unsafe { cf::get_bool(&session, &*key) }.unwrap_or(false)
 }
 
-/// Brings `locked` up to date. Returns whether that changed it.
-pub fn changed(locked: &mut bool) -> bool {
-    let now = is_locked();
-    if now != *locked {
-        log::info(&format!("screen {}", if now { "locked" } else { "unlocked" }));
-    }
-    std::mem::replace(locked, now) != now
-}
-
 /// Locks the screen and waits until it is. Returns whether it is.
 pub fn lock_screen() -> bool {
     lock_with(ask_to_lock, is_locked, LOCK_WAIT)

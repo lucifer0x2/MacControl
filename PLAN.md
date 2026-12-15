@@ -16,6 +16,9 @@ written in Rust with our own screen sharing (not VNC).
 - When the path cannot keep up, lower the resolution (1080p, even 720p) and the frame rate, not only
   the bitrate.
 - The viewer's top bar has a control for the maximum resolution.
+- Remote Desktop and Remote Window can run together. The user can turn off Desktop and keep
+  using remote windows. Each remote window appears as a local app with the original app icon
+  and a small MacControl icon in the bottom-right corner.
 - Remote control is turned on and off from a command line inside the host app; `off` stops the host
   and it stays off after the next login.
 - The viewer asks for the host's address. Its form also turns remote control of this Mac on and off.
@@ -36,6 +39,7 @@ written in Rust with our own screen sharing (not VNC).
 | M3 | Login window, nobody logged in | later |
 | M4 | Lid closed without a display, audio, several displays | later |
 | M5 | [Windows and Linux support](tasks/cross-platform.md), starting with a Windows viewer for a Mac host | planned |
+| Remote windows | [Remote Window alongside Desktop](tasks/remote-windows.md), with an independent Desktop switch | P0 to P3 built, tested on one Mac; unlocked-screen and real-pair checks open |
 
 ## Acceptance criteria
 
@@ -48,6 +52,10 @@ written in Rust with our own screen sharing (not VNC).
 - M3 and M4 have no acceptance criteria yet; agree on them with the user before starting.
 - M5: verify each viewer and host pairing in the [platform matrix](tasks/cross-platform.md#platform-matrix).
   The first new pairing must control a Mac from Windows over the existing direct path.
+- Remote windows: start with Desktop off or open a window alongside Desktop. Turn Desktop off and
+  back on without reconnecting or interrupting the window. Verify the host stops desktop capture
+  and transmission while off, the badged Dock and Command-Tab entries and correct input targeting.
+  See the [verification plan](tasks/remote-windows.md#verification).
 
 ## Open decisions
 

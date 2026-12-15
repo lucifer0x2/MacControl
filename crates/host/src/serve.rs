@@ -4,8 +4,9 @@
 use crate::args::Args;
 use crate::shutdown::{self, Current};
 use crate::status_file::{self, HostStatus};
-use crate::{agent, capture, display, input, lock, log, other_host, power, session};
+use crate::{agent, capture, display, input, lock, log, other_host, power, session, window};
 use macremote_transport::local;
+use objc2::MainThreadMarker;
 
 /// `options` is the command line the host was started with, for the status file.
 pub fn run(args: Args, options: &[String]) -> ! {
@@ -39,6 +40,10 @@ pub fn run(args: Args, options: &[String]) -> ! {
         log::warn(&format!("cannot listen on {}: {e}", args.socket.display()));
         std::process::exit(1);
     });
+    // `main` calls this, so there is one; input for windows asks AppKit things.
+    if let Some(main_thread) = MainThreadMarker::new() {
+        window::connect(main_thread);
+    }
     let mut status = HostStatus {
         pid: std::process::id(),
         options: options.join(" "),

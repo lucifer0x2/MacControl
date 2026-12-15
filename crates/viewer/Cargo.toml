@@ -5,11 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "MacControl viewer: shows the host's screen and sends input"
+default-run = "macremote-viewer"
 
 [dependencies]
 macremote-clipboard.workspace = true
 macremote-proto.workspace = true
 macremote-transport.workspace = true
+libc.workspace = true
 objc2.workspace = true
 block2.workspace = true
 dispatch2.workspace = true
@@ -21,3 +23,15 @@ objc2-core-media.workspace = true
 objc2-core-video.workspace = true
 objc2-video-toolbox.workspace = true
 objc2-av-foundation.workspace = true
+
+[dev-dependencies]
+macremote-transport = { workspace = true, features = ["loopback"] }
+
+# AppKit wants the main thread, which the usual harness does not give to a test.
+[[test]]
+name = "app_window"
+harness = false
+
+[[test]]
+name = "window_view"
+harness = false

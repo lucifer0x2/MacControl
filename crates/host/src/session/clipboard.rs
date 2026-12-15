@@ -2,6 +2,8 @@
 //! something is copied here once the viewer has switched that on, and
 //! replaced by what the viewer sends. What it holds never goes into the log.
 
+mod refusal;
+
 use super::coming::Coming;
 use crate::log;
 use macremote_clipboard::{Clipboard, Told};
@@ -24,6 +26,8 @@ struct Stretch {
     watching: Option<Arc<()>>,
     /// Messages the viewer was sent in the whole session.
     sent: u32,
+    /// Nothing is given, watched or replaced for now, see `suspend`.
+    suspended: bool,
 }
 
 impl Stretch {
@@ -39,18 +43,19 @@ pub struct SharedClipboard {
     /// Nobody else keeps it: the clipboard's thread goes on for as long as macOS
     /// holds up a read, and what waits behind that must not hold by then.
     stretch: Arc<Mutex<Stretch>>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// Requests that are still to be turned down.
+    refusals: Arc<Mutex<u64>>,
     pub coming: Arc<Coming>,
 }
 
 impl SharedClipboard {
-    /// Answers go out on `writer`, from the clipboard's own thread.
-    pub fn start(writer: impl Write + Send + 'static, coming: Arc<Coming>) -> SharedClipboard {
-        SharedClipboard::on(None, writer, coming)
-    }
-
-    /// `board` is the name of a pasteboard to use instead of the user's.
-    fn on(board: Option<String>, mut writer: impl Write + Send + 'static, coming: Arc<Coming>) -> SharedClipboard {
+    /// Answers go out on `writer`, from the clipboard's own thread. `board` is
+    /// the name of a pasteboard to use instead of the user's.
+    pub fn on(board: Option<String>, writer: impl Write + Send + 'static, coming: Arc<Coming>) -> SharedClipboard {
         let stretch: Arc<Mutex<Stretch>> = Arc::default();
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(writer)));
+        let answers = writer.clone();
         let (sending, waiting) = (Arc::downgrade(&stretch), coming.clone());
         let holds = |whose: &Whose| whose.holds.strong_count() > 0;
         let tell = move |whose: &Whose, told| match (answer(told), whose.text) {
@@ -66,7 +71,7 @@ impl SharedClipboard {
                 });
                 if counted {
                     // A failed write is left for the reader thread to notice.
-                    let _ = write_message(&mut writer, &answer);
+                    let _ = write_message(&mut *answers.lock().unwrap(), &answer);
                 }
             }
         };
@@ -74,20 +79,26 @@ impl SharedClipboard {
             Some(name) => Clipboard::start_named(name, holds, tell),
             None => Clipboard::start(holds, tell),
         };
-        SharedClipboard { here, stretch, coming }
+        SharedClipboard { here, stretch, writer, refusals: Arc::default(), coming }
     }
 
     pub fn give(&self) {
-        let whose = self.stretch.lock().unwrap().whose(None);
-        self.here.give(whose);
+        let stretch = self.stretch.lock().unwrap();
+        if stretch.suspended {
+            return self.refuse(stretch);
+        }
+        self.here.give(stretch.whose(None));
     }
 
     pub fn watch(&self, on: bool) {
         log::info(&format!("clipboard: the viewer switched automatic sending {}", if on { "on" } else { "off" }));
         let watching: Option<Arc<()>> = on.then(Arc::default);
         let whose = watching.as_ref().map(|watching| Whose { holds: Arc::downgrade(watching), text: None });
-        self.stretch.lock().unwrap().watching = watching;
-        self.here.watch(whose);
+        let mut stretch = self.stretch.lock().unwrap();
+        stretch.watching = watching;
+        if !stretch.suspended {
+            self.here.watch(whose);
+        }
     }
 
     /// Whatever was asked for and not done yet is dropped, and nothing is
@@ -96,7 +107,7 @@ impl SharedClipboard {
     /// be paused by then, see `put`.
     pub fn pause(&self) -> u32 {
         let mut stretch = self.stretch.lock().unwrap();
-        *stretch = Stretch { sent: stretch.sent, ..Stretch::default() };
+        *stretch = Stretch { sent: stretch.sent, suspended: stretch.suspended, ..Stretch::default() };
         // Nothing more would be told anyway; this ends the polling as well.
         self.here.watch(None);
         stretch.sent
@@ -108,7 +119,12 @@ impl SharedClipboard {
             // Held for both: a text that `coming` lets in just before a pause
             // belongs to the stretch that this pause ends, not to the next one.
             let stretch = self.stretch.lock().unwrap();
-            self.coming.received().map(|number| stretch.whose(Some(number)))
+            let number = self.coming.received();
+            if let Some(number) = number.filter(|_| stretch.suspended) {
+                // Dropped, and no paste waits for it.
+                return self.coming.done(number);
+            }
+            number.map(|number| stretch.whose(Some(number)))
         };
         if let Some(whose) = whose {
             self.here.put(text, whose);

@@ -1,39 +1,28 @@
 //! A pause in a session: the connection stays, the rest stands still until the
 //! viewer comes back or is gone.
 
+use super::ask::Ask;
+use super::context::Context;
 use super::io::Threads;
-use super::outgoing::{Outgoing, Queue};
-use crate::{lock, log};
+use crate::log;
 use macremote_proto::Message;
 use macremote_transport::PathReport;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// How often the lock state is looked at meanwhile.
-const LOOK_EVERY: Duration = Duration::from_secs(1);
-
-/// What the reader thread passes on to the session's loop. It has dealt with
-/// the input and the clipboard by then.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ask {
-    Pause {
-        lock_screen: bool,
-        /// For `Message::Paused`.
-        clipboard_sent: u32,
-    },
-    Resume,
-}
+pub const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Tells the viewer that all stands still, and waits until it resumes. Returns
 /// whether it did: otherwise the connection is over. Meanwhile the viewer hears
 /// only when the screen is locked or unlocked.
-pub fn hold(paused: Message, queue: &Queue, threads: &Threads, locked: &mut bool) -> bool {
+pub fn hold(paused: Message, context: &Context, threads: &Threads, asks: &Receiver<Ask>, locked: &mut bool) -> bool {
     let (since, before) = (Instant::now(), threads.handle().report());
     log::info(&format!("{paused:?}"));
-    queue.push(Outgoing::Message(paused.encode()));
-    let resumed = wait(LOOK_EVERY, &threads.asks, || {
-        if lock::changed(locked) {
-            queue.push(Outgoing::Message(Message::State { locked: *locked, bitrate_bps: 0 }.encode()));
+    context.send(paused);
+    let resumed = wait(LOOK_EVERY, asks, || {
+        if context.lock_changed(locked) {
+            context.send(Message::State { locked: *locked, bitrate_bps: 0 });
         }
     });
     log::info(&summary(resumed, since.elapsed(), before, threads.handle().report()));
@@ -41,7 +30,7 @@ pub fn hold(paused: Message, queue: &Queue, threads: &Threads, locked: &mut bool
 }
 
 /// What the pause cost the path.
-fn summary(resumed: bool, lasted: Duration, before: PathReport, after: PathReport) -> String {
+pub fn summary(resumed: bool, lasted: Duration, before: PathReport, after: PathReport) -> String {
     format!(
         "{} after {:.1} s of standby | {} packets and {} bytes sent, {} bytes received meanwhile",
         if resumed { "resumed" } else { "the connection ended" },
@@ -58,7 +47,8 @@ fn wait(pause: Duration, asks: &Receiver<Ask>, mut look: impl FnMut()) -> bool {
     loop {
         match asks.recv_timeout(pause) {
             Ok(Ask::Resume) => return true,
-            Ok(Ask::Pause { .. }) => {} // it is paused already
+            Ok(Ask::End) => return false,
+            Ok(_) => {} // it is paused already
             Err(RecvTimeoutError::Timeout) => look(),
             Err(RecvTimeoutError::Disconnected) => return false,
         }

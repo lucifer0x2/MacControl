@@ -2,16 +2,32 @@
 //! host's own congestion signal. Next to the queue there is an urgent lane
 //! for what the viewer is already waiting for; it is served first and does
 //! not count as backlog.
+//!
+//! With several views their video shares the queue. What belongs to no view
+//! then goes first, then the view with the focus, and the others when there is
+//! nothing of that or when they have waited too long. Within a view, and as
+//! long as nothing belongs to one, the order stays.
 
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// An item of a view without the focus that is older than this goes before
+/// the focused view's, so that a path that is full never shuts one out.
+const PATIENCE: Duration = Duration::from_millis(250);
+
+struct Item<T> {
+    queued: Instant,
+    view: Option<u16>,
+    what: T,
+}
 
 struct State<T> {
-    items: VecDeque<(Instant, T)>,
+    items: VecDeque<Item<T>>,
     urgent: VecDeque<T>,
-    /// When the item now being written was queued.
-    writing_since: Option<Instant>,
+    /// When the item now being written was queued, and whose it is.
+    writing: Option<(Instant, Option<u16>)>,
+    focused: Option<u16>,
     closed: bool,
 }
 
@@ -22,20 +38,39 @@ pub struct SendQueue<T> {
 
 impl<T> Default for SendQueue<T> {
     fn default() -> Self {
-        let state = State { items: VecDeque::new(), urgent: VecDeque::new(), writing_since: None, closed: false };
+        let state =
+            State { items: VecDeque::new(), urgent: VecDeque::new(), writing: None, focused: None, closed: false };
         SendQueue { state: Mutex::new(state), ready: Condvar::new() }
     }
 }
 
+impl<T> State<T> {
+    /// The item whose turn it is.
+    fn next(&self, now: Instant) -> Option<usize> {
+        let first = |wanted: &dyn Fn(&Item<T>) -> bool| self.items.iter().position(wanted);
+        let waits = |item: &Item<T>| now.saturating_duration_since(item.queued) >= PATIENCE;
+        first(&|item| item.view.is_none())
+            .or_else(|| first(&|item| item.view != self.focused && waits(item)))
+            .or_else(|| first(&|item| item.view == self.focused))
+            .or_else(|| first(&|_| true))
+    }
+}
+
 impl<T> SendQueue<T> {
+    /// For what belongs to no view.
     pub fn push(&self, item: T) {
-        self.push_at(Instant::now(), item);
+        self.push_at(Instant::now(), None, item);
     }
 
-    fn push_at(&self, now: Instant, item: T) {
+    /// For the video of a view in a session that can have several.
+    pub fn push_for(&self, view: u16, item: T) {
+        self.push_at(Instant::now(), Some(view), item);
+    }
+
+    fn push_at(&self, queued: Instant, view: Option<u16>, what: T) {
         let mut state = self.state.lock().unwrap();
         if !state.closed {
-            state.items.push_back((now, item));
+            state.items.push_back(Item { queued, view, what });
             self.ready.notify_one();
         }
     }
@@ -49,6 +84,11 @@ impl<T> SendQueue<T> {
         }
     }
 
+    /// Whose video goes first from now on.
+    pub fn focus(&self, view: Option<u16>) {
+        self.state.lock().unwrap().focused = view;
+    }
+
     /// Blocks for the next item; `None` once the queue is closed. An item
     /// from the queue counts as unsent until `sent` is called.
     pub fn pop(&self) -> Option<T> {
@@ -60,9 +100,9 @@ impl<T> SendQueue<T> {
             if let Some(item) = state.urgent.pop_front() {
                 return Some(item);
             }
-            if let Some((queued, item)) = state.items.pop_front() {
-                state.writing_since = Some(queued);
-                return Some(item);
+            if let Some(item) = state.next(Instant::now()).and_then(|index| state.items.remove(index)) {
+                state.writing = Some((item.queued, item.view));
+                return Some(item.what);
             }
             state = self.ready.wait(state).unwrap();
         }
@@ -78,14 +118,19 @@ impl<T> SendQueue<T> {
     pub fn discard(&self, unwanted: impl Fn(&T) -> bool) -> usize {
         let mut state = self.state.lock().unwrap();
         let before = state.items.len() + state.urgent.len();
-        state.items.retain(|(_, item)| !unwanted(item));
+        state.items.retain(|item| !unwanted(&item.what));
         state.urgent.retain(|item| !unwanted(item));
         before - state.items.len() - state.urgent.len()
     }
 
     /// The item returned by the last `pop` has been handed to the transport.
     pub fn sent(&self) {
-        self.state.lock().unwrap().writing_since = None;
+        self.state.lock().unwrap().writing = None;
+    }
+
+    /// How many items wait that belong to no view.
+    pub fn messages(&self) -> usize {
+        self.state.lock().unwrap().items.iter().filter(|item| item.view.is_none()).count()
     }
 
     /// How long the oldest queued item that has not been written has waited.
@@ -94,9 +139,19 @@ impl<T> SendQueue<T> {
     }
 
     fn backlog_ms_at(&self, now: Instant) -> u32 {
+        self.oldest(now, |_| true)
+    }
+
+    /// `backlog_ms` of one view's items alone.
+    pub fn backlog_ms_of(&self, view: u16) -> u32 {
+        self.oldest(Instant::now(), |whose| whose == Some(view))
+    }
+
+    fn oldest(&self, now: Instant, counts: impl Fn(Option<u16>) -> bool) -> u32 {
         let state = self.state.lock().unwrap();
-        let oldest = state.writing_since.or_else(|| state.items.front().map(|(t, _)| *t));
-        oldest.map_or(0, |t| now.saturating_duration_since(t).as_millis() as u32)
+        let waiting = state.items.iter().map(|item| (item.queued, item.view));
+        let oldest = state.writing.into_iter().chain(waiting).filter(|(_, view)| counts(*view)).map(|(at, _)| at).min();
+        oldest.map_or(0, |at| now.saturating_duration_since(at).as_millis() as u32)
     }
 
     pub fn close(&self) {
@@ -104,7 +159,7 @@ impl<T> SendQueue<T> {
         state.closed = true;
         state.items.clear();
         state.urgent.clear();
-        state.writing_since = None;
+        state.writing = None;
         self.ready.notify_all();
     }
 
@@ -115,92 +170,4 @@ impl<T> SendQueue<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    #[test]
-    fn backlog_is_the_age_of_the_oldest_unsent_message() {
-        let q = SendQueue::<Vec<u8>>::default();
-        let t0 = Instant::now();
-        assert_eq!(q.backlog_ms_at(t0), 0);
-        q.push_at(t0, vec![1]);
-        q.push_at(t0 + Duration::from_millis(40), vec![2]);
-        assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(100)), 100);
-
-        // Popped but not yet written still counts.
-        assert_eq!(q.pop(), Some(vec![1]));
-        assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(120)), 120);
-        q.sent();
-        assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(120)), 80);
-
-        assert_eq!(q.pop(), Some(vec![2]));
-        q.sent();
-        assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(500)), 0);
-    }
-
-    #[test]
-    fn messages_come_out_in_order() {
-        let q = SendQueue::<Vec<u8>>::default();
-        for i in 0..5u8 {
-            q.push(vec![i]);
-        }
-        for i in 0..5u8 {
-            assert_eq!(q.pop(), Some(vec![i]));
-            q.sent();
-        }
-    }
-
-    #[test]
-    fn urgent_items_go_first_and_are_no_backlog() {
-        let q = SendQueue::<u8>::default();
-        let t0 = Instant::now();
-        q.push_at(t0, 1);
-        q.push_urgent(8);
-        q.push_urgent(9);
-        assert_eq!(q.pop(), Some(8));
-        assert_eq!(q.take_urgent(), Some(9));
-        assert_eq!(q.take_urgent(), None);
-        // The urgent items did not start the clock of the one still queued, nor stop it.
-        assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(30)), 30);
-        assert_eq!(q.pop(), Some(1));
-        q.sent();
-        q.push_urgent(7);
-        assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(90)), 0);
-    }
-
-    #[test]
-    fn discarded_items_are_gone_and_no_longer_backlog() {
-        let q = SendQueue::<u8>::default();
-        let t0 = Instant::now();
-        for (at, item) in [(0, 1), (10, 2), (20, 3), (30, 4)] {
-            q.push_at(t0 + Duration::from_millis(at), item);
-        }
-        assert_eq!(q.pop(), Some(1));
-        q.push_urgent(0);
-        // The item being written is not in the queue any more, so it stays.
-        assert_eq!(q.discard(|item| *item < 4), 3);
-        assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(50)), 50);
-        q.sent();
-        assert_eq!(q.backlog_ms_at(t0 + Duration::from_millis(50)), 20);
-        assert_eq!(q.pop(), Some(4));
-    }
-
-    #[test]
-    fn close_wakes_a_waiting_writer_and_refuses_new_messages() {
-        let q = Arc::new(SendQueue::<Vec<u8>>::default());
-        let waiter = {
-            let q = q.clone();
-            std::thread::spawn(move || q.pop())
-        };
-        std::thread::sleep(Duration::from_millis(20));
-        q.close();
-        assert_eq!(waiter.join().unwrap(), None);
-        q.push(vec![1]);
-        q.push_urgent(vec![2]);
-        assert_eq!(q.pop(), None);
-        assert_eq!(q.backlog_ms(), 0);
-        assert!(q.is_closed());
-    }
-}
+mod tests;

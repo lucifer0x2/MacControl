@@ -6,7 +6,8 @@
 //! Spotlight) never reach this view.
 
 use crate::net::Link;
-use macremote_proto::{buttons, InputEvent, Message};
+use crate::window::keys::modifier_is_down;
+use macremote_proto::{buttons, InputEvent};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSCursor, NSEvent, NSEventModifierFlags, NSTrackingArea, NSTrackingAreaOptions, NSView};
@@ -51,8 +52,8 @@ define_class!(
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
-            if let Some(flag) = modifier_flag(event.keyCode()) {
-                self.key(event, event.modifierFlags().contains(flag));
+            if let Some(change) = modifier_change(event.keyCode(), event.modifierFlags()) {
+                self.send(change);
             }
         }
 
@@ -213,12 +214,11 @@ impl VideoView {
     }
 
     fn send(&self, event: InputEvent) {
-        self.ivars().link.send(&Message::Input(event));
+        self.ivars().link.desktop_input(event);
     }
 
     fn key(&self, event: &NSEvent, down: bool) {
-        let flags = (event.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask).0 as u32;
-        self.send(InputEvent::Key { code: event.keyCode(), down, flags });
+        self.send(key_event(event.keyCode(), down, event.modifierFlags()));
     }
 
     fn button(&self, event: &NSEvent, bit: u8, down: bool) {
@@ -240,15 +240,18 @@ impl VideoView {
     }
 }
 
-/// The modifier bit a modifier key controls, by virtual keycode.
-fn modifier_flag(key_code: u16) -> Option<NSEventModifierFlags> {
-    Some(match key_code {
-        56 | 60 => NSEventModifierFlags::Shift,
-        59 | 62 => NSEventModifierFlags::Control,
-        58 | 61 => NSEventModifierFlags::Option,
-        55 | 54 => NSEventModifierFlags::Command,
-        57 => NSEventModifierFlags::CapsLock,
-        63 => NSEventModifierFlags::Function,
-        _ => return None,
-    })
+/// The host gets none of the bits that tell the left key of a pair from the
+/// right one: the code says that.
+fn key_event(code: u16, down: bool, flags: NSEventModifierFlags) -> InputEvent {
+    let flags = (flags & NSEventModifierFlags::DeviceIndependentFlagsMask).0 as u32;
+    InputEvent::Key { code, down, flags }
 }
+
+/// What became of a modifier key now that `flags` have changed; `None` for any
+/// other key.
+fn modifier_change(code: u16, flags: NSEventModifierFlags) -> Option<InputEvent> {
+    modifier_is_down(code, flags.0 as u32).map(|down| key_event(code, down, flags))
+}
+
+#[cfg(test)]
+mod tests;

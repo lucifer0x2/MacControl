@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Collect the license texts of what is linked into the two programs.
+"""Collect the license texts of what is linked into the programs.
 
     scripts/third-party-notices.py DIRECTORY
 
@@ -16,6 +16,7 @@ import sys
 import textwrap
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The packages they come from.
 PROGRAMS = ("macremote-host", "macremote-viewer")
 TARGET = "aarch64-apple-darwin"
 LICENSE_FILE = re.compile(r"(un)?licen[sc]e|copying|copyright|notice", re.IGNORECASE)

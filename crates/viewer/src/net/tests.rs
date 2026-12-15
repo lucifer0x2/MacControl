@@ -2,8 +2,10 @@
 
 use super::outbox::Way;
 use super::*;
+use macremote_proto::VIEWS_SINCE;
 use std::io::Write;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 /// What was sent to one host.
 pub struct Sent {
@@ -23,14 +25,11 @@ impl Write for Bulk {
     }
 }
 
-/// Connects `link` to a host of `version`, in place of the one it had.
+/// Connects `link` to a host of `version`, in place of the one it had. One
+/// that knows views has them.
 pub fn connect(link: &Link, version: u16) -> Sent {
     let ((to_messages, messages), (to_bulk, bulk)) = (mpsc::channel(), mpsc::channel());
-    let way = Way::new(to_messages, Bulk(to_bulk));
-    let outbox = Outbox::new(way.clone());
-    link.standby_connected(way);
-    link.decoding.open(&outbox);
-    *link.outbox.lock().unwrap() = Some(outbox);
+    link.begin_session(Way::new(to_messages, Bulk(to_bulk)), version >= VIEWS_SINCE);
     let mut live = link.live.lock().unwrap();
     (live.connected, live.version) = (true, version);
     Sent { messages, bulk }

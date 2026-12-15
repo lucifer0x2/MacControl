@@ -16,6 +16,13 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "rin
 ring = "0.17"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
 
+[dev-dependencies]
+macremote-proto.workspace = true
+
+[features]
+# Both ends of a connection on one machine, for the tests of other crates.
+loopback = []
+
 [[bin]]
 name = "macremote-pathtest"
 path = "src/bin/pathtest.rs"

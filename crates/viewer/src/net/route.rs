@@ -1,13 +1,32 @@
 //! How to reach the host: who to ssh to, what to run there, and with which
 //! transport settings.
 
-use macremote_transport::{ssh, Connection, Options};
+use macremote_transport::{ssh, Connection, Options, Views, ViewsMissing};
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Every attempt has the host open hundreds of sockets, so not too often.
+const RECONNECT_AFTER: Duration = Duration::from_secs(3);
 
 /// Run on the host Mac by its login shell, which expands `$HOME`.
 pub const DEFAULT_REMOTE_COMMAND: &str =
     "\"$HOME/Applications/MacRemoteHost.app/Contents/MacOS/macremote-host\" signal";
+
+/// Opens a connection to one host, and another one whenever it is lost.
+pub trait Dial: Send + Sync {
+    /// What the user knows the host by.
+    fn host(&self) -> &str;
+
+    /// `views` is whether the connection can or has to carry views. `attendant`
+    /// hears of it when the user has to do something first.
+    fn dial(&self, views: Views, log: &dyn Fn(&str), attendant: Arc<dyn ssh::Attendant>) -> io::Result<Connection>;
+
+    /// How long to leave the host alone after a connection or an attempt.
+    fn pause(&self) -> Duration {
+        RECONNECT_AFTER
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Route {
@@ -15,17 +34,26 @@ pub struct Route {
     pub peer: String,
     /// Command that joins the ssh session to the host's signalling socket.
     pub remote_command: String,
+    /// Whether the connection has views is for the link to say, not for these.
     pub options: Options,
 }
 
-impl Route {
+impl Dial for Route {
+    fn host(&self) -> &str {
+        &self.peer
+    }
+
     /// Signals over ssh, opens the direct path and connects. The ssh session
     /// ends when this returns: nothing but signalling ever passes through it.
     /// `attendant` hears of it when ssh waits for the user to sign in.
-    pub fn connect(&self, log: &dyn Fn(&str), attendant: Arc<dyn ssh::Attendant>) -> io::Result<Connection> {
+    fn dial(&self, views: Views, log: &dyn Fn(&str), attendant: Arc<dyn ssh::Attendant>) -> io::Result<Connection> {
         let (channel, mut session) = ssh::open(&self.peer, &self.remote_command, attendant)?;
-        macremote_transport::offer(channel, &self.options, log)
-            .map_err(|error| session.failure().map_or(error, io::Error::other))
+        let options = Options { views, ..self.options.clone() };
+        macremote_transport::offer(channel, &options, log).map_err(|error| match ViewsMissing::caused(&error) {
+            // The host's answer says so, whatever becomes of ssh then.
+            true => error,
+            false => session.failure().map_or(error, io::Error::other),
+        })
     }
 }
 

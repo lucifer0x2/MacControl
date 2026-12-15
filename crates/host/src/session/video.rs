@@ -1,18 +1,16 @@
-//! The video side of a session: turns encoder output into what goes on the
-//! wire, and answers what the viewer says about frames it missed.
+//! The video side of one picture: turns encoder output into what goes on the
+//! wire, and answers what the viewer says about frames it missed. With views
+//! there is one for every start of a view.
 
-use super::outgoing::{Outgoing, Queue};
+mod losses;
+
+use super::outgoing::{Outgoing, Queue, Shipping};
 use crate::encoder::{EncodedFrame, EncodedSink};
 use macremote_proto::video::{key_body, FrameInfo, FrameKind, SentFrames};
 use macremote_proto::Message;
-use macremote_transport::FrameStreams;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-
-/// A key or recovery frame is sent again as a whole only if it left this long
-/// ago: before that, the viewer's request most likely crossed it on the way.
-const RESEND_RESTART_AFTER_MS: u64 = 60;
 
 /// How video frames travel to the viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,17 +44,29 @@ pub struct LossCounters {
     pub fragments_resent: AtomicU64,
     /// Times the encoder was asked for a recovery frame.
     pub recoveries: AtomicU64,
-    /// Frames the encoder produced that were not sent, or not to their end,
-    /// because the viewer had given up what they build on.
-    pub unsent: AtomicU64,
+}
+
+/// What is to be said about the first frame of a picture from `since_us` on,
+/// right before that frame goes out.
+struct Announcement {
+    since_us: u64,
+    tell: Box<dyn FnOnce(u32) + Send>,
+}
+
+#[derive(Default)]
+struct Flow {
+    paused: bool,
+    announcement: Option<Announcement>,
+    /// What came out of the encoder before the viewer was told that the view
+    /// runs; `None` once it was.
+    held: Option<Vec<Outgoing>>,
 }
 
 pub struct Video {
     queue: Arc<Queue>,
-    pub sent: Arc<Mutex<SentFrames>>,
+    pub shipping: Arc<Shipping>,
     pub counters: LossCounters,
-    pub mode: VideoMode,
-    frames: FrameStreams,
+    mode: VideoMode,
     /// With a stream per frame: the viewer asked to skip ahead and the frame
     /// that answers it has not come out of the encoder yet.
     awaiting_restart: AtomicBool,
@@ -66,29 +76,29 @@ pub struct Video {
     /// The newest key or recovery frame produced; -1 before the first.
     last_restart: AtomicI64,
     /// Held while a frame is numbered and queued, so that none slips past a pause.
-    paused: Mutex<bool>,
+    flow: Mutex<Flow>,
 }
 
 impl Video {
     pub fn new(
         queue: Arc<Queue>,
         mode: VideoMode,
-        frames: FrameStreams,
+        shipping: Arc<Shipping>,
         fps: Arc<AtomicU32>,
         epoch: Instant,
     ) -> Arc<Video> {
+        let flow = Flow { held: shipping.key.map(|_| Vec::new()), ..Flow::default() };
         Arc::new(Video {
             queue,
-            sent: Arc::default(),
+            shipping,
             counters: LossCounters::default(),
             mode,
-            frames,
             awaiting_restart: AtomicBool::new(false),
             fps,
             epoch,
             next_number: AtomicU32::new(0),
             last_restart: AtomicI64::new(-1),
-            paused: Mutex::new(false),
+            flow: Mutex::new(flow),
         })
     }
 
@@ -101,11 +111,15 @@ impl Video {
     /// frame travels with a `VideoConfig`, so the viewer can start decoding
     /// at any key frame.
     fn on_encoded(&self, frame: EncodedFrame) {
-        let paused = self.paused.lock().unwrap();
-        if *paused {
+        let mut flow = self.flow.lock().unwrap();
+        if flow.paused {
             return;
         }
+        self.shipping.counts.encoded();
         let number = self.next_number.fetch_add(1, Relaxed);
+        if let Some(due) = flow.announcement.take_if(|due| frame.capture_us >= due.since_us) {
+            (due.tell)(number);
+        }
         let config = frame.keyframe.then(|| Message::VideoConfig {
             width: frame.width,
             height: frame.height,
@@ -114,7 +128,7 @@ impl Video {
         });
         if self.mode == VideoMode::Stream {
             if let Some(config) = config {
-                self.queue.push(Outgoing::VideoMessage(config.encode()));
+                self.push_message(&mut flow, config, false);
             }
             let message = Message::VideoFrame {
                 number,
@@ -122,7 +136,7 @@ impl Video {
                 keyframe: frame.keyframe,
                 data: frame.data,
             };
-            self.queue.push(Outgoing::VideoMessage(message.encode()));
+            self.push_message(&mut flow, message, true);
             return;
         }
         let kind = match (frame.keyframe, frame.refreshed) {
@@ -133,11 +147,11 @@ impl Video {
         if kind != FrameKind::Delta {
             self.last_restart.store(number as i64, SeqCst);
             if self.awaiting_restart.swap(false, SeqCst) {
-                self.frames.abandon_below(number as u64);
+                self.shipping.lane.abandon_below(number as u64);
             }
         } else if self.awaiting_restart.load(SeqCst) {
             // Built on frames the viewer will not get.
-            self.counters.unsent.fetch_add(1, Relaxed);
+            self.shipping.unsent.fetch_add(1, Relaxed);
             return;
         }
         let chain = self.last_restart.load(SeqCst).max(0) as u32;
@@ -146,83 +160,76 @@ impl Video {
             Some(config) => key_body(&config, &frame.data),
             None => frame.data,
         };
-        self.queue.push(Outgoing::Frame { info, token: frame.ltr_token, body });
+        self.push(&mut flow, Outgoing::Frame { of: self.shipping.clone(), info, token: frame.ltr_token, body });
+    }
+
+    fn push_message(&self, flow: &mut Flow, message: Message, frame: bool) {
+        let message = match self.shipping.key {
+            Some(key) => message.in_view(key),
+            None => message,
+        };
+        self.push(flow, Outgoing::VideoMessage { of: self.shipping.clone(), frame, bytes: message.encode() });
+    }
+
+    fn push(&self, flow: &mut Flow, item: Outgoing) {
+        match &mut flow.held {
+            Some(held) => held.push(item),
+            None => self.hand_on(item),
+        }
+    }
+
+    /// The viewer has been told that the view runs, so frames may follow. Only
+    /// with views: a single picture is never held.
+    pub fn open(&self) {
+        let mut flow = self.flow.lock().unwrap();
+        for item in flow.held.take().into_iter().flatten() {
+            self.hand_on(item);
+        }
+    }
+
+    fn hand_on(&self, item: Outgoing) {
+        match self.shipping.key {
+            Some(key) => self.queue.push_for(key.view, item),
+            None => self.queue.push(item),
+        }
+    }
+
+    /// Calls `tell` with the number of the first frame of a picture from
+    /// `since_us` on, before that frame is queued. Takes the place of what was
+    /// to be told before and is not yet.
+    pub fn announce(&self, since_us: u64, tell: impl FnOnce(u32) + Send + 'static) {
+        self.flow.lock().unwrap().announcement = Some(Announcement { since_us, tell: Box::new(tell) });
     }
 
     /// From now on nothing the encoder makes goes out, and what is on its way
     /// is dropped where that is still possible. Returns the number the first
     /// frame after the pause will have.
     pub fn pause(&self) -> u32 {
-        *self.paused.lock().unwrap() = true;
+        self.flow.lock().unwrap().paused = true;
         let first = self.next_number.load(Relaxed);
-        self.frames.abandon_below(first as u64);
-        self.queue.discard(Outgoing::is_video);
+        self.shipping.lane.abandon_below(first as u64);
+        self.discard(|_| true);
         // Nor is anything sent again, or built on what the viewer confirms late.
-        *self.sent.lock().unwrap() = SentFrames::default();
+        *self.shipping.sent.lock().unwrap() = SentFrames::default();
         self.awaiting_restart.store(false, SeqCst);
         first
     }
 
+    /// `pause` for good, and the frame that is just being sent stops as well.
+    pub fn close(&self) {
+        *self.flow.lock().unwrap() = Flow { paused: true, ..Flow::default() };
+        self.shipping.close();
+        self.discard(|_| true);
+    }
+
+    /// Takes what is picked of this picture's video out of the queue, and says
+    /// how much that was.
+    fn discard(&self, unwanted: impl Fn(&Outgoing) -> bool) -> usize {
+        let ours = |item: &Outgoing| item.video_of().is_some_and(|of| Arc::ptr_eq(of, &self.shipping));
+        self.queue.discard(|item| ours(item) && unwanted(item))
+    }
+
     pub fn resume(&self) {
-        *self.paused.lock().unwrap() = false;
-    }
-
-    /// The viewer asked for fragments again.
-    pub fn resend(&self, frame: u32, fragments: &[u16]) {
-        let again = self.sent.lock().unwrap().fragments(frame, fragments);
-        if !again.is_empty() {
-            self.counters.fragments_resent.fetch_add(again.len() as u64, Relaxed);
-            self.queue.push_urgent(Outgoing::Fragments(again));
-        }
-    }
-
-    /// The encoder's token for a frame the viewer confirmed.
-    pub fn confirmed(&self, frame: u32) -> Option<i64> {
-        self.sent.lock().unwrap().token(frame)
-    }
-
-    /// The viewer needs a key or recovery frame numbered `from` or above.
-    /// Returns whether the encoder has to make one: not when one is already
-    /// on its way, and one that left a while ago is sent again instead.
-    pub fn needs_recovery(&self, from: u32) -> bool {
-        let last_restart = self.last_restart.load(SeqCst);
-        if last_restart < 0 {
-            return false; // nothing was encoded yet, and the first frame is a key frame
-        }
-        if self.mode == VideoMode::FrameStreams {
-            return self.skip_ahead(from, last_restart as u32);
-        }
-        if last_restart < from as i64 {
-            self.counters.recoveries.fetch_add(1, Relaxed);
-            return true;
-        }
-        let now_ms = self.epoch.elapsed().as_millis() as u64;
-        let restart = self.sent.lock().unwrap().restart_from(from);
-        if let Some((number, sent_ms)) = restart {
-            if now_ms.saturating_sub(sent_ms) >= RESEND_RESTART_AFTER_MS {
-                self.resend(number, &[]);
-            }
-        }
-        false
-    }
-
-    /// With a stream per frame, where the transport does the resending: the
-    /// frames the viewer no longer waits for stop being sent, those in the
-    /// queue and those on their way, so that the frame it does wait for
-    /// finds the path free. Returns whether the encoder has to make that frame.
-    fn skip_ahead(&self, from: u32, last_restart: u32) -> bool {
-        let wanted = last_restart < from;
-        if wanted {
-            // From here on delta frames are held back, see `on_encoded`.
-            self.awaiting_restart.store(true, SeqCst);
-            self.counters.recoveries.fetch_add(1, Relaxed);
-        }
-        // Everything before the key or recovery frame that is on its way, or
-        // everything so far when that frame is still to be made.
-        let below = if wanted { self.next_number.load(Relaxed) } else { last_restart };
-        self.frames.abandon_below(below as u64);
-        let stale = |item: &Outgoing| matches!(item, Outgoing::Frame { info, .. } if info.number < below);
-        self.counters.unsent.fetch_add(self.queue.discard(stale) as u64, Relaxed);
-        wanted
+        self.flow.lock().unwrap().paused = false;
     }
 }

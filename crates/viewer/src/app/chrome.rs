@@ -1,15 +1,14 @@
-//! The window's fixed furniture: the bar in the title bar and the menu.
+//! The window's fixed furniture: the window itself and the bar in its title bar.
 
 use super::clipboard_menu::ClipboardMenu;
 use super::session_menu::SessionMenu;
-use super::{pull_down, Delegate};
+use super::{connect, pull_down, Delegate};
 use macremote_proto::MaxRes;
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSFont, NSFontWeightRegular, NSLayoutAttribute, NSMenu, NSMenuItem, NSPopUpButton,
-    NSTextAlignment, NSTextField, NSTitlebarAccessoryViewController, NSView, NSWindow, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSFont, NSFontWeightRegular, NSLayoutAttribute, NSPopUpButton, NSTextAlignment,
+    NSTextField, NSTitlebarAccessoryViewController, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
@@ -41,7 +40,7 @@ pub(super) fn window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow>
     };
     window.setTitle(&NSString::from_str(NAME));
     window.setBackgroundColor(Some(&NSColor::blackColor()));
-    window.setContentMinSize(NSSize::new(480.0, 376.0));
+    window.setContentMinSize(connect::SMALLEST);
     window
 }
 
@@ -93,41 +92,4 @@ pub(super) fn top_bar(mtm: MainThreadMarker, delegate: &Delegate) -> TopBar {
     bar.setView(&bar_view);
     bar.setLayoutAttribute(NSLayoutAttribute::Trailing);
     TopBar { bar, status, popup, clipboard, session }
-}
-
-/// The application menu, with Disconnect and Quit, and an Edit menu for the
-/// address field. None of the application's items has a shortcut: Cmd-Q
-/// belongs to the host. While the video has the keyboard, all Command keys go
-/// to the host, those of the Edit menu too.
-pub(super) fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> Retained<NSMenu> {
-    let menu = NSMenu::new(mtm);
-    let item = |title: &NSString, action: Sel, key: &NSString| {
-        // SAFETY: every action is implemented by the delegate or by the
-        // responder chain's text views and NSApplication.
-        unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), title, Some(action), key) }
-    };
-    let submenu = |title: &NSString, items: &[Retained<NSMenuItem>]| {
-        let submenu = NSMenu::initWithTitle(NSMenu::alloc(mtm), title);
-        for item in items {
-            submenu.addItem(item);
-        }
-        let holder = NSMenuItem::new(mtm);
-        holder.setSubmenu(Some(&submenu));
-        menu.addItem(&holder);
-    };
-    let disconnect = item(ns_string!("Disconnect"), sel!(disconnect:), ns_string!(""));
-    // SAFETY: the delegate implements `disconnect:` and lives as long as the menu.
-    unsafe { disconnect.setTarget(Some(delegate)) };
-    let quit = item(&NSString::from_str(&format!("Quit {}", NAME)), sel!(terminate:), ns_string!(""));
-    submenu(&NSString::from_str(NAME), &[disconnect, NSMenuItem::separatorItem(mtm), quit]);
-    submenu(
-        ns_string!("Edit"),
-        &[
-            item(ns_string!("Cut"), sel!(cut:), ns_string!("x")),
-            item(ns_string!("Copy"), sel!(copy:), ns_string!("c")),
-            item(ns_string!("Paste"), sel!(paste:), ns_string!("v")),
-            item(ns_string!("Select All"), sel!(selectAll:), ns_string!("a")),
-        ],
-    );
-    menu
 }

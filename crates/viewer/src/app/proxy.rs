@@ -1,12 +1,13 @@
 //! The way from the other threads to the user interface, which lives on the
 //! main one.
 
+use super::situation::Face;
 use super::ui::Ui;
 use super::Delegate;
 use crate::net;
 use dispatch2::{DispatchQueue, MainThreadBound};
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadMarker};
+use objc2::MainThreadMarker;
 use objc2_foundation::NSString;
 use std::sync::Arc;
 
@@ -22,7 +23,7 @@ impl UiProxy {
         let delegate = self.0.clone();
         DispatchQueue::main().exec_async(move || {
             let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
-            if let Some(ui) = delegate.get(mtm).ivars().ui.get() {
+            if let Some(ui) = delegate.get(mtm).ui() {
                 work(ui);
             }
         });
@@ -37,7 +38,7 @@ impl net::Ui for UiProxy {
     fn status(&self, text: String) {
         self.on_main(move |ui| {
             // Figures from just before a pause would stay for the whole of it.
-            if !ui.paused.get() {
+            if ui.face.get() != Some(Face::Paused) {
                 ui.status.setStringValue(&NSString::from_str(&text));
             }
         });
@@ -46,13 +47,31 @@ impl net::Ui for UiProxy {
         self.on_main(move |ui| ui.on_connected(connected));
     }
     fn failed(&self, error: String) {
-        self.on_main(move |ui| ui.show_form(Some(&error)));
+        self.on_main(move |ui| {
+            // Else the user has chosen another host since.
+            if !ui.link.wants_a_host() {
+                ui.show_form(Some(&error));
+            }
+        });
     }
     fn sign_in(&self, url: &str) {
         let url = url.to_string();
         self.on_main(move |ui| ui.open_in_browser(&url));
     }
     fn standby(&self) {
-        self.on_main(|ui| ui.show_standby());
+        self.on_main(|ui| ui.refresh());
+    }
+    fn views_missing(&self) {
+        self.on_main(|ui| {
+            if !ui.link.wants_a_host() {
+                ui.on_views_missing();
+            }
+        });
+    }
+    fn views(&self) {
+        self.on_main(|ui| ui.refresh());
+    }
+    fn window_ended(&self, why: net::WindowEnd) {
+        self.on_main(move |ui| ui.on_window_ended(why));
     }
 }

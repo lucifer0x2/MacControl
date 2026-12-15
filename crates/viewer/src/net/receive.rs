@@ -1,14 +1,15 @@
 //! Two of the receiving threads of one connection: messages off the stream,
 //! and video off the datagrams. Video on a stream per frame is in `frames`.
+//! In a session with views their video is received by the threads in `views`.
 //!
 //! Receiving and decoding are separate threads so that a slow decoder start
 //! cannot delay the arrival timestamps the host's rate control relies on.
 
-use super::decode::{Config, Picture};
 use super::standby::Paused;
-use super::{Link, Ui};
-use macremote_proto::video::{self, Assembler, Event, Frame, FrameKind, Timing};
-use macremote_proto::{read_message, Message, OLDEST_HOST_VERSION, PROTOCOL_VERSION};
+use super::views::Configs;
+use super::{Link, Session, Ui};
+use macremote_proto::video::{self, Assembler, Event, Timing};
+use macremote_proto::{read_message, Message, OLDEST_HOST_VERSION, PROTOCOL_VERSION, VIEWS_SINCE};
 use macremote_transport::Datagrams;
 use std::io::Read;
 use std::sync::atomic::Ordering::Relaxed;
@@ -27,13 +28,19 @@ pub(super) const TRACE_STALL_AFTER_MS: u64 = 250;
 
 impl Link {
     pub(super) fn read_stream(&self, mut reader: impl Read, ui: &dyn Ui, epoch: Instant) {
-        // Comes right before the key frame it belongs to.
-        let mut config = None;
+        let mut configs = Configs::new();
         loop {
             match read_message(&mut reader) {
                 Ok(Message::Hello { version, width, height, locked }) => {
-                    if !(OLDEST_HOST_VERSION..=PROTOCOL_VERSION).contains(&version) {
-                        ui.status(format!("Host speaks protocol {version}, this viewer {PROTOCOL_VERSION}"));
+                    let session = self.session();
+                    if session == Session::None {
+                        return; // the user has left in the meantime
+                    }
+                    let views = session == Session::Views;
+                    let understood =
+                        if views { VIEWS_SINCE..=VIEWS_SINCE } else { OLDEST_HOST_VERSION..=PROTOCOL_VERSION };
+                    if !understood.contains(&version) {
+                        ui.status(format!("Host speaks protocol {version}, this viewer {}", understood.end()));
                         return;
                     }
                     let mut live = self.live.lock().unwrap();
@@ -45,37 +52,23 @@ impl Link {
                     if first {
                         self.clipboard_connected();
                     }
-                    ui.hello(width, height);
+                    if !views {
+                        ui.hello(width, height);
+                    } else if locked {
+                        self.views_locked(true);
+                    }
                     ui.connected(true);
                 }
                 // A host that sends its video on the stream.
-                Ok(Message::VideoConfig { width, height, parameter_sets, .. }) => {
-                    config = Some(Config { width, height, parameter_sets });
-                }
-                Ok(Message::VideoFrame { number, capture_us, keyframe, data }) => {
-                    self.video_elsewhere.store(true, Relaxed);
-                    let config = config.take();
-                    if self.first_frame().is_none_or(|first| number < first) {
-                        continue;
-                    }
-                    let arrival_us = epoch.elapsed().as_micros() as u64;
-                    self.live.lock().unwrap().tracker.on_frame(capture_us, arrival_us, data.len());
-                    self.decoding.push(Picture {
-                        number,
-                        config,
-                        capture_us,
-                        keyframe,
-                        restarts: keyframe,
-                        data,
-                        confirm: None,
-                    });
+                Ok(message @ (Message::VideoConfig { .. } | Message::VideoFrame { .. })) => {
+                    self.on_streamed_video(None, message, &mut configs, epoch);
                 }
                 Ok(Message::State { locked, .. }) => self.on_lock_state(locked, ui),
                 Ok(Message::Paused { first_frame, clipboard_sent, locked, lock_failed }) => {
                     self.on_paused(Paused { first_frame, clipboard_sent, locked, lock_failed }, ui);
                 }
                 Ok(Message::Resumed { locked }) => self.on_resumed(locked, ui),
-                Ok(_) => {}
+                Ok(message) => self.on_view_message(message, &mut configs, ui, epoch),
                 Err(_) => return,
             }
         }
@@ -92,8 +85,8 @@ impl Link {
         loop {
             if round_trip_read.is_none_or(|at| at.elapsed() >= ROUND_TRIP_EVERY) {
                 round_trip_read = Some(Instant::now());
-                if let Some(handle) = self.handle.lock().unwrap().as_ref() {
-                    assembler.set_round_trip(handle.report().rtt.as_millis() as u64);
+                if let Some(round_trip_ms) = self.round_trip_ms() {
+                    assembler.set_round_trip(round_trip_ms);
                 }
             }
             let busy = first_frame.is_some() && assembler.waiting();
@@ -123,7 +116,7 @@ impl Link {
                 match event {
                     Event::Frame(frame) => {
                         last_frame_ms = now_ms;
-                        self.pass_on(frame, epoch);
+                        self.desktop.pass_on(None, frame, epoch);
                     }
                     Event::Resend { frame, fragments } => self.send(&Message::Resend { frame, fragments }),
                     Event::Recover { from } => {
@@ -140,36 +133,13 @@ impl Link {
             }
             let (lost, repaired) = assembler.take_counts();
             if lost + repaired > 0 {
-                self.live.lock().unwrap().tracker.on_losses(lost, repaired);
+                self.desktop.figures.lock().unwrap().tracker.on_losses(lost, repaired);
             }
         }
     }
 
-    pub(super) fn pass_on(&self, frame: Frame, epoch: Instant) {
-        let Frame { info, body, .. } = frame;
-        let arrival_us = epoch.elapsed().as_micros() as u64;
-        self.live.lock().unwrap().tracker.on_frame(info.capture_us, arrival_us, body.len());
-        let keyframe = info.kind == FrameKind::Key;
-        let (config, data) = if keyframe {
-            // A key frame that does not read as one is dropped; the decoder
-            // then asks for another when the next frame fails.
-            let Ok((Message::VideoConfig { width, height, parameter_sets, .. }, access_unit)) =
-                video::split_key_body(&body)
-            else {
-                return;
-            };
-            (Some(Config { width, height, parameter_sets }), access_unit.to_vec())
-        } else {
-            (None, body)
-        };
-        self.decoding.push(Picture {
-            number: info.number,
-            config,
-            capture_us: info.capture_us,
-            keyframe,
-            restarts: info.kind != FrameKind::Delta,
-            data,
-            confirm: info.confirm.then_some(info.number),
-        });
+    /// `None` without a connection.
+    pub(super) fn round_trip_ms(&self) -> Option<u64> {
+        self.handle.lock().unwrap().as_ref().map(|handle| handle.report().rtt.as_millis() as u64)
     }
 }

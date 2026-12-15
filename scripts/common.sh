@@ -10,6 +10,9 @@ SIGN_IDENTITY="${MACREMOTE_SIGN_IDENTITY:-Local Code Signing}"
 SIGN_KEYCHAIN="${MACREMOTE_SIGN_KEYCHAIN:-}"
 APP="$ROOT/build/MacRemoteHost.app"
 VIEWER_APP="$ROOT/build/MacControl.app"
+# The apps inside it.
+HELPERS="Contents/Helpers"
+ICON="$ROOT/scripts/viewer/MacControl.icns"
 LICENSES="$ROOT/build/Licenses"
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
 # Built with a newer SDK than the host's macOS, so pin the deployment target.
@@ -56,4 +59,13 @@ make_app() {
 sign_app() {
   codesign --force --sign "$SIGN_IDENTITY" ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} "$1"
   codesign --verify --strict "$1"
+}
+
+# check_viewer_app APP: it has both helpers, and every signature in it holds.
+check_viewer_app() {
+  local app="$1" helper
+  for helper in MacRemoteHost.app MacControlWindow.app; do
+    codesign --verify --strict "$app/$HELPERS/$helper"
+  done
+  codesign --verify --strict --deep "$app"
 }

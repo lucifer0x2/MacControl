@@ -1,48 +1,52 @@
 //! The connection to the host. The reader thread waits for the user to name
 //! a host (see `target`), opens the direct path to it, takes messages off the
-//! stream and opens the path again when it drops;
+//! stream and opens the path again when it drops (see `reach`);
 //! while connected two more threads take the video off the datagrams (see
 //! `receive`) and off the per-frame streams (see `frames`), whichever the
 //! host uses, one takes in the host's clipboard, and another writes what the
 //! others want sent, so that none of them ever waits for the network (the
-//! clipboard's text apart, see `outbox`). The decoder thread feeds the video sink
-//! (see `decode`); the ticker sends feedback and refreshes the status text
-//! (see `live`).
+//! clipboard's text apart, see `outbox`). A decoder thread for each view feeds
+//! its video sink (see `decode`); the ticker sends feedback and refreshes the
+//! status text (see `live`). What is shown, Desktop and remote windows, is in
+//! `views`.
 
 mod clipboard;
 mod decode;
+mod figures;
 mod frames;
 mod live;
 mod outbox;
+mod reach;
 mod receive;
 mod route;
 mod serve;
 mod signin;
 mod standby;
 mod target;
+mod view;
+mod views;
 
-pub use route::{check_peer, Route, DEFAULT_REMOTE_COMMAND};
+pub use route::{check_peer, Dial, Route, DEFAULT_REMOTE_COMMAND};
 pub use standby::Standby;
+pub use views::{
+    Desktop, Listing, NotOpened, OpenWindow, RemoteWindow, Session, Suspension, WindowEnd, WindowList, WindowNews,
+    MAX_OPEN_WINDOWS,
+};
 
 use crate::display::FrameSink;
-use decode::DecodeQueue;
 use live::{Live, FEEDBACK_EVERY};
 use macremote_proto::{MaxRes, Message};
 use macremote_transport::Handle;
 use outbox::Outbox;
-use signin::SignIn;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use target::{Target, Wanted};
-
-/// Every attempt has the host open hundreds of sockets, so not too often.
-const RECONNECT_AFTER: Duration = Duration::from_secs(3);
-const LOST_ON_A_BREAK: &str = "The connection ended while it was paused. Connect again to go on.";
+use std::sync::{Arc, Mutex, OnceLock};
+use target::Target;
+use view::{Ceiling, View};
 
 /// What the network threads tell the user interface. Called off the main thread.
 pub trait Ui: Send + Sync {
-    /// The host's display size is known.
+    /// The host's display size is known. With a host that knows views this
+    /// comes whenever Desktop starts.
     fn hello(&self, width: u32, height: u32);
     fn status(&self, text: String);
     fn connected(&self, connected: bool);
@@ -52,20 +56,31 @@ pub trait Ui: Send + Sync {
     fn sign_in(&self, url: &str);
     /// `Link::standby` says something else than before.
     fn standby(&self) {}
+    /// The host can only show Desktop, which the user has switched off. It is
+    /// not connected, and no further attempt follows.
+    fn views_missing(&self) {}
+    /// `Link::desktop`, `Link::window_list` or `Link::open_windows` may say
+    /// something else than before, or the host was locked or unlocked.
+    fn views(&self) {}
+    /// A remote window is gone from this Mac, though the user did not leave the
+    /// host: `Disconnected` means that the connection was lost.
+    fn window_ended(&self, _why: WindowEnd) {}
 }
 
 pub struct Link {
     target: Arc<Target>,
+    /// For what does not come from a thread that was given it.
+    ui: OnceLock<Arc<dyn Ui>>,
     /// `None` while not connected, and during a pause.
     outbox: Mutex<Option<Arc<Outbox>>>,
     handle: Mutex<Option<Handle>>,
-    /// Sent again after every reconnect.
-    max_resolution: Mutex<(MaxRes, u16, u16)>,
     live: Mutex<Live>,
     /// The connection's video came on the stream or on streams of its own,
     /// so the datagram thread has nothing to ask the host for.
     video_elsewhere: AtomicBool,
-    decoding: DecodeQueue,
+    /// The picture of Desktop, and the only one of a session without views.
+    desktop: Arc<View>,
+    views: views::Shared,
     clipboard: clipboard::Shared,
     standby: standby::Shared,
 }
@@ -74,34 +89,43 @@ impl Link {
     pub fn new() -> Arc<Link> {
         Arc::new(Link {
             target: Arc::default(),
+            ui: OnceLock::new(),
             outbox: Mutex::new(None),
             handle: Mutex::new(None),
-            max_resolution: Mutex::new((MaxRes::Auto, 0, 0)),
             live: Mutex::default(),
             video_elsewhere: AtomicBool::new(false),
-            decoding: DecodeQueue::default(),
+            desktop: Arc::default(),
+            views: Default::default(),
             clipboard: Default::default(),
             standby: Default::default(),
         })
     }
 
     /// Queues one message if connected and returns at once.
-    pub fn send(&self, message: &Message) {
+    fn send(&self, message: &Message) {
         if let Some(outbox) = self.outbox.lock().unwrap().as_ref() {
             outbox.send(message);
         }
     }
 
-    /// What the current connection's video looked like, for measurement runs.
+    fn tell_ui(&self, what: impl FnOnce(&dyn Ui)) {
+        if let Some(ui) = self.ui.get() {
+            what(&**ui);
+        }
+    }
+
+    /// What the current connection's Desktop looked like, for measurement runs.
     pub fn summary(&self) -> String {
-        self.live.lock().unwrap().tracker.summary().to_string()
+        self.desktop.figures.lock().unwrap().tracker.summary().to_string()
     }
 
     /// Connects to `route`, leaving the host it was connected to. With
     /// `retry` a failed first attempt is tried again like a lost connection;
     /// without, it is reported with `Ui::failed` and given up. Returns at once.
-    pub fn connect(&self, route: Route, retry: bool) {
-        self.target.set(Some(route), retry);
+    ///
+    /// Without Desktop (see `set_desktop`) the host has to know views.
+    pub fn connect(&self, route: impl Dial + 'static, retry: bool) {
+        self.target.set(Some(Arc::new(route)), retry);
         self.hang_up();
     }
 
@@ -111,10 +135,17 @@ impl Link {
         self.hang_up();
     }
 
+    /// Whether the user wants a host, connected or not. What was said of an
+    /// attempt that has been given up is old news if so.
+    pub fn wants_a_host(&self) -> bool {
+        self.target.is_set()
+    }
+
     /// Nothing goes to the host or comes from it any more. Returns at once;
     /// the reader thread then ends what is left of the connection.
     fn hang_up(&self) {
         self.standby_disconnected();
+        self.views_disconnected();
         if let Some(handle) = self.handle.lock().unwrap().as_ref() {
             handle.hang_up();
         }
@@ -137,21 +168,22 @@ impl Link {
         }
     }
 
+    /// The most resolution Desktop may have, and how many pixels it covers here.
     pub fn set_max_resolution(&self, cap: MaxRes, view_width: u16, view_height: u16) {
-        let mut current = self.max_resolution.lock().unwrap();
-        if *current != (cap, view_width, view_height) {
-            *current = (cap, view_width, view_height);
-            self.send(&Message::MaxResolution { cap, view_width, view_height });
+        let ceiling = Ceiling { cap, view_width, view_height };
+        if self.desktop.set_ceiling(ceiling) {
+            self.send_about_desktop(&ceiling.message());
         }
     }
 
     /// Without a `sink` the video is received and measured but not shown.
     pub fn start(self: &Arc<Self>, sink: Option<Box<dyn FrameSink>>, ui: Arc<dyn Ui>) {
+        let _ = self.ui.set(ui.clone());
         self.start_clipboard();
-        let link = self.clone();
+        let desktop = self.desktop.clone();
         std::thread::Builder::new()
             .name("decoder".into())
-            .spawn(move || link.decode_forever(sink))
+            .spawn(move || desktop.decode_forever(sink))
             .expect("spawn decoder thread");
         let (link, reader_ui) = (self.clone(), ui.clone());
         std::thread::Builder::new()
@@ -166,49 +198,6 @@ impl Link {
                 link.tick(&*ui);
             })
             .expect("spawn ticker thread");
-    }
-
-    fn read_forever(&self, ui: Arc<dyn Ui>) {
-        let epoch = Instant::now();
-        loop {
-            let Wanted { route, generation, retry } = self.target.wait();
-            let mut reached = false;
-            while self.target.holds(generation) {
-                ui.status(format!("Opening a direct path to {}…", route.peer));
-                let sign_in = SignIn::new(ui.clone(), self.target.clone(), generation);
-                match route.connect(&|line| eprintln!("{line}"), sign_in.clone()) {
-                    // Disconnect or another host while this one was being reached.
-                    Ok(connection) if !self.target.holds(generation) => connection.handle.close(),
-                    Ok(connection) => {
-                        reached = true;
-                        let on_a_break = self.serve(connection, generation, &*ui, epoch);
-                        ui.connected(false);
-                        let lost = self.target.holds(generation);
-                        if lost && on_a_break {
-                            // Another connection would wake the host's display
-                            // and show its screen while nobody is here.
-                            eprintln!("{LOST_ON_A_BREAK}");
-                            self.target.give_up(generation);
-                            ui.failed(LOST_ON_A_BREAK.to_string());
-                        } else {
-                            ui.standby();
-                            ui.status(if lost { "Connection lost" } else { "Not connected" }.to_string());
-                        }
-                    }
-                    Err(_) if !self.target.holds(generation) => {}
-                    Err(error) if sign_in.left_open() || (!reached && !retry) => {
-                        eprintln!("no connection: {error}");
-                        self.target.give_up(generation);
-                        ui.failed(error.to_string());
-                    }
-                    Err(error) => {
-                        eprintln!("no connection: {error}");
-                        ui.status(format!("No connection: {error}"));
-                    }
-                }
-                self.target.pause(generation, RECONNECT_AFTER);
-            }
-        }
     }
 }
 

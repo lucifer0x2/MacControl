@@ -4,6 +4,7 @@
 
 use super::hw_support::{difference, luma, picture, Decoder};
 use super::{EncodedFrame, Encoder};
+use crate::stage::Encode;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -1,8 +1,7 @@
 //! What is known about the connection while it lasts, and the ticker that
 //! turns it into feedback for the host and the status text for the user.
 
-use super::{Link, Standby, Ui};
-use crate::stats::{DelayTracker, Rates};
+use super::{Link, Session, Standby, Ui};
 use macremote_proto::Message;
 use std::time::{Duration, Instant};
 
@@ -17,32 +16,26 @@ pub(super) struct Live {
     pub connected: bool,
     /// Protocol version of the host.
     pub version: u16,
-    pub size: Option<(u32, u32)>,
     pub locked: bool,
-    pub tracker: DelayTracker,
-    pub rates: Rates,
     ticks: u32,
-    /// Frames the decoder took, and frames it refused.
-    pub decoded: u64,
-    pub undecodable: u64,
     notice: Option<(Instant, String)>,
-    /// When the user resumed, until the first picture after that is shown.
-    resumed: Option<Instant>,
 }
 
 impl Live {
-    /// After a pause what was measured before it says nothing.
-    pub fn start_afresh(&mut self) {
-        self.tracker.start_afresh();
-        self.rates = Rates::default();
-        self.resumed = Some(Instant::now());
+    /// Counts a tick, and says whether its text is for the log as well.
+    fn tick(&mut self) -> bool {
+        self.ticks += 1;
+        self.ticks.is_multiple_of(LOG_EVERY_TICKS)
     }
 
-    /// A picture was shown.
-    pub fn on_shown(&mut self) {
-        self.decoded += 1;
-        if let Some(since) = self.resumed.take() {
-            eprintln!("resumed: the first picture came after {} ms", since.elapsed().as_millis());
+    /// What the user reads: `text`, or for a moment a notice in its place.
+    fn shown(&mut self, text: String) -> String {
+        match &self.notice {
+            Some((since, notice)) if since.elapsed() < NOTICE_FOR => notice.clone(),
+            _ => {
+                self.notice = None;
+                text
+            }
         }
     }
 }
@@ -53,43 +46,50 @@ impl Link {
         self.live.lock().unwrap().connected
     }
 
+    /// Whether the host's screen is locked, as far as it has said.
+    pub fn locked(&self) -> bool {
+        self.live.lock().unwrap().locked
+    }
+
     /// Shows `text` in place of the figures for a moment.
     pub(super) fn notice(&self, text: impl Into<String>) {
         self.live.lock().unwrap().notice = Some((Instant::now(), text.into()));
     }
 
     pub(super) fn tick(&self, ui: &dyn Ui) {
-        if self.standby() != Standby::Off {
+        if self.standby() != Standby::Off || !self.connected() {
             return;
         }
-        let mut live = self.live.lock().unwrap();
-        if !live.connected {
-            return;
-        }
-        let feedback = live.tracker.take_feedback();
-        live.rates.push(&feedback);
-        let (fps, mbps, delay) = live.rates.summary(FEEDBACK_EVERY.as_secs_f64());
-        let lost = match live.rates.lost() {
-            0 => String::new(),
-            frames => format!(" · {frames} lost"),
+        let report = match self.session() {
+            Session::Views => {
+                self.views_tick(ui);
+                self.views_interval()
+            }
+            _ => {
+                let mut figures = self.desktop.figures.lock().unwrap();
+                let (feedback, text) = figures.take_interval();
+                self.send(&Message::Feedback(feedback));
+                Report { text, counts: figures.counts() }
+            }
         };
-        let mut text = match live.size {
-            Some((w, h)) => format!(
-                "{w}×{h} · {fps:.0} fps · {mbps:.1} Mbps · delay {delay} ms{lost} · {}",
-                if live.locked { "Locked" } else { "Unlocked" }
-            ),
+        let mut live = self.live.lock().unwrap();
+        let text = match report.text {
+            Some(text) => format!("{text} · {}", if live.locked { "Locked" } else { "Unlocked" }),
             None => "Connected, waiting for video…".to_string(),
         };
-        live.ticks += 1;
-        if live.ticks.is_multiple_of(LOG_EVERY_TICKS) {
-            eprintln!("{text} | decoded {}, refused {}", live.decoded, live.undecodable);
+        if live.tick() {
+            eprintln!("{text} | {}", report.counts);
         }
-        match &live.notice {
-            Some((since, notice)) if since.elapsed() < NOTICE_FOR => text = notice.clone(),
-            _ => live.notice = None,
-        }
+        let shown = live.shown(text);
         drop(live);
-        self.send(&Message::Feedback(feedback));
-        ui.status(text);
+        ui.status(shown);
     }
+}
+
+/// What a tick finds.
+pub(super) struct Report {
+    /// `None` while there is no picture yet.
+    pub text: Option<String>,
+    /// For the log.
+    pub counts: String,
 }

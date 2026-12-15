@@ -1,6 +1,6 @@
 //! One connection's way to its host, and what that host still has to answer.
 
-use macremote_proto::{write_message, Message};
+use macremote_proto::{write_message, Message, ViewKey};
 use std::io::Write;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -29,16 +29,34 @@ impl Way {
 /// pause, to the next pause or the end. Whoever has to wait for something first
 /// keeps a `Weak`: what they send then reaches the host it was meant for, and
 /// in the stretch it was meant for, or nobody.
+///
+/// In a session with views each of them has one of its own as well, from its
+/// start to its stop, for what is said about that view.
 pub(super) struct Outbox {
     /// `None` once it is closed.
     way: Mutex<Option<Way>>,
+    /// Goes around every message.
+    view: Option<ViewKey>,
     /// Requests for the clipboard that the host has not answered yet.
     clipboard_requests: Mutex<u32>,
 }
 
 impl Outbox {
     pub fn new(way: Way) -> Arc<Outbox> {
-        Arc::new(Outbox { way: Mutex::new(Some(way)), clipboard_requests: Mutex::new(0) })
+        Outbox::with(way, None)
+    }
+
+    /// For the messages about one view.
+    pub fn about(view: ViewKey, way: Way) -> Arc<Outbox> {
+        Outbox::with(way, Some(view))
+    }
+
+    fn with(way: Way, view: Option<ViewKey>) -> Arc<Outbox> {
+        Arc::new(Outbox { way: Mutex::new(Some(way)), view, clipboard_requests: Mutex::new(0) })
+    }
+
+    pub fn view(&self) -> Option<ViewKey> {
+        self.view
     }
 
     /// Nothing leaves through it after this, whoever still holds it.
@@ -53,7 +71,10 @@ impl Outbox {
     /// Returns at once.
     pub fn send(&self, message: &Message) {
         if let Some(way) = self.way.lock().unwrap().as_ref() {
-            way.send(message);
+            match self.view {
+                Some(view) => way.send(&message.clone().in_view(view)),
+                None => way.send(message),
+            }
         }
     }
 

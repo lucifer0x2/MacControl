@@ -5,23 +5,23 @@ use super::*;
 use crate::frames::{FrameEvent, FrameReceiver, Sent};
 use std::collections::BTreeMap;
 
-const WAIT: Duration = Duration::from_secs(10);
+pub(super) const WAIT: Duration = Duration::from_secs(10);
 
-fn frame(index: u64, len: usize) -> Vec<u8> {
+pub(super) fn frame(index: u64, len: usize) -> Vec<u8> {
     (0..len).map(|i| (i as u64 + index) as u8).collect()
 }
 
 /// What became of each stream, taken from the events until `done` says so.
 #[derive(Default)]
-struct Seen {
-    opened: Vec<u64>,
-    data: BTreeMap<u64, Vec<u8>>,
-    ended: Vec<u64>,
-    reset: Vec<u64>,
+pub(super) struct Seen {
+    pub opened: Vec<u64>,
+    pub data: BTreeMap<u64, Vec<u8>>,
+    pub ended: Vec<u64>,
+    pub reset: Vec<u64>,
 }
 
 impl Seen {
-    fn take(&mut self, receiver: &FrameReceiver, done: impl Fn(&Seen) -> bool) {
+    pub fn take(&mut self, receiver: &FrameReceiver, done: impl Fn(&Seen) -> bool) {
         while !done(self) {
             match receiver.next(WAIT).unwrap().expect("an event in time") {
                 FrameEvent::Opened { stream } => {

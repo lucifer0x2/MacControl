@@ -1,7 +1,11 @@
 # Releasing
 
-A release is one zip with `MacControl.app` for Apple silicon. The app is the viewer and carries the
-host; its switch "Allow this Mac to be controlled" installs the host to `~/Applications`.
+A release is one zip with `MacControl.app` for Apple silicon. The app is the viewer and carries two
+others in `Contents/Helpers`: the host, which its switch "Allow this Mac to be controlled" installs to
+`~/Applications`, and `MacControlWindow.app`, which it opens once for every remote window. All three are
+signed, from the inside out, and the script checks them again in the finished zip.
+
+The icon is drawn by `scripts/viewer/make-icon.sh`, which writes `scripts/viewer/MacControl.icns`.
 
 ## Making one
 

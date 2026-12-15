@@ -21,10 +21,12 @@ pub const FINGERPRINT_LEN: usize = 32;
 pub enum Signal {
     /// Viewer first. `nonce` marks the punch packets of this session; `token`
     /// is what the viewer will present inside the encrypted connection.
-    Offer { version: u32, nonce: Nonce, token: [u8; TOKEN_LEN] },
+    /// `views` says that the viewer can do with several views on it.
+    Offer { version: u32, nonce: Nonce, token: [u8; TOKEN_LEN], views: bool },
     /// Host's reply. `fingerprint` is the SHA-256 of the certificate the
-    /// host's end of the encrypted connection will present.
-    Answer { version: u32, fingerprint: [u8; FINGERPRINT_LEN] },
+    /// host's end of the encrypted connection will present. `views` says that
+    /// the connection will have views: the viewer offered and the host can.
+    Answer { version: u32, fingerprint: [u8; FINGERPRINT_LEN], views: bool },
     /// Each side, once it has asked the STUN servers.
     Nat(Nat),
     /// The side with many sockets: they are open and waiting for probes.
@@ -37,13 +39,26 @@ pub enum Signal {
     Fail(String),
 }
 
+/// The field that says yes to views. Without it the line is what it was before
+/// there were any, and it means no.
+fn views_field(views: bool) -> &'static str {
+    if views {
+        " views=1"
+    } else {
+        ""
+    }
+}
+
 impl Signal {
     pub fn encode(&self) -> String {
         match self {
-            Signal::Offer { version, nonce, token } => {
-                format!("offer v={version} nonce={} token={}", to_hex(nonce), to_hex(token))
+            Signal::Offer { version, nonce, token, views } => {
+                let views = views_field(*views);
+                format!("offer v={version} nonce={} token={}{views}", to_hex(nonce), to_hex(token))
             }
-            Signal::Answer { version, fingerprint } => format!("answer v={version} cert={}", to_hex(fingerprint)),
+            Signal::Answer { version, fingerprint, views } => {
+                format!("answer v={version} cert={}{}", to_hex(fingerprint), views_field(*views))
+            }
             Signal::Nat(nat) => {
                 let mapping = match nat.mapping {
                     Mapping::Independent => "independent",
@@ -64,13 +79,20 @@ impl Signal {
         let field = |key: &str| {
             rest.split(' ').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v))
         };
+        // Anything but a number above 0 is not a yes.
+        let views = || field("views").and_then(|views| views.parse::<u32>().ok()).is_some_and(|views| views > 0);
         Some(match verb {
             "offer" => Signal::Offer {
                 version: field("v")?.parse().ok()?,
                 nonce: from_hex(field("nonce")?)?,
                 token: from_hex(field("token")?)?,
+                views: views(),
             },
-            "answer" => Signal::Answer { version: field("v")?.parse().ok()?, fingerprint: from_hex(field("cert")?)? },
+            "answer" => Signal::Answer {
+                version: field("v")?.parse().ok()?,
+                fingerprint: from_hex(field("cert")?)?,
+                views: views(),
+            },
             "nat" => {
                 let mapping = match field("mapping")? {
                     "independent" => Mapping::Independent,
@@ -88,14 +110,19 @@ impl Signal {
 }
 
 #[cfg(test)]
+mod older_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_message_round_trips() {
         let messages = [
-            Signal::Offer { version: VERSION, nonce: [0xab; 16], token: [0x01; TOKEN_LEN] },
-            Signal::Answer { version: VERSION, fingerprint: [0xfe; FINGERPRINT_LEN] },
+            Signal::Offer { version: VERSION, nonce: [0xab; 16], token: [0x01; TOKEN_LEN], views: false },
+            Signal::Offer { version: VERSION, nonce: [0xab; 16], token: [0x01; TOKEN_LEN], views: true },
+            Signal::Answer { version: VERSION, fingerprint: [0xfe; FINGERPRINT_LEN], views: false },
+            Signal::Answer { version: VERSION, fingerprint: [0xfe; FINGERPRINT_LEN], views: true },
             Signal::Nat(Nat { mapping: Mapping::Independent, mapped: "203.0.113.9:40000".parse().unwrap() }),
             Signal::Nat(Nat { mapping: Mapping::Dependent, mapped: "198.51.100.7:1".parse().unwrap() }),
             Signal::Opened { sockets: 256 },

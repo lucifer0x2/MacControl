@@ -19,5 +19,10 @@ rm -rf "$out"
 mkdir -p "$out"
 # ditto keeps the signature; zip would not keep all of it.
 ditto -c -k --keepParent "$VIEWER_APP" "$out/$name"
+# What users will unpack, not what it was made from.
+unpacked="$(mktemp -d)"
+trap 'rm -rf "$unpacked"' EXIT
+ditto -x -k "$out/$name" "$unpacked"
+check_viewer_app "$unpacked/$(basename "$VIEWER_APP")"
 (cd "$out" && shasum -a 256 "$name" >"$name.sha256")
 echo "release $VERSION: $out/$name"

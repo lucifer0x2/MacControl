@@ -1,6 +1,16 @@
 //! Message types. See `codec` for the byte layout.
 
-/// Bumped whenever the byte layout changes; sent in `Hello`.
+mod about_view;
+mod debug;
+mod max_res;
+
+use crate::icon::AppIcon;
+use crate::view::{StartView, StopReason, ViewKey};
+use crate::window::{Size, WindowInfo, WindowInput, WindowState};
+pub use max_res::MaxRes;
+
+/// The version of a session with one picture, which is what the host sends in
+/// `Hello` unless the session has views.
 pub const PROTOCOL_VERSION: u16 = 5;
 /// The oldest host a viewer still gets along with. It knows nothing of the
 /// clipboard, and takes a message it does not know for a broken connection.
@@ -10,6 +20,9 @@ pub const OLDEST_HOST_VERSION: u16 = 2;
 pub const CLIPBOARD_SINCE: u16 = 4;
 /// The first version that can pause a session and go on with it later.
 pub const STANDBY_SINCE: u16 = 5;
+/// The first version with views. It is sent in `Hello` only when both sides
+/// agreed on views while signalling; nothing else turns their messages on.
+pub const VIEWS_SINCE: u16 = 6;
 
 /// The longest text for a clipboard, in bytes of UTF-8. Longer text is neither
 /// sent nor taken.
@@ -20,58 +33,6 @@ pub mod buttons {
     pub const LEFT: u8 = 1;
     pub const RIGHT: u8 = 2;
     pub const MIDDLE: u8 = 4;
-}
-
-/// The viewer's choice in its top bar: a ceiling on the stream's resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MaxRes {
-    /// No more pixels than the viewer's window can show.
-    #[default]
-    Auto,
-    /// Up to the host display's native resolution, whatever the window size.
-    Native,
-    P1440,
-    P1080,
-    P720,
-}
-
-impl MaxRes {
-    /// In the order the viewer lists them.
-    pub const ALL: [MaxRes; 5] = [MaxRes::Auto, MaxRes::Native, MaxRes::P1440, MaxRes::P1080, MaxRes::P720];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            MaxRes::Auto => "Auto",
-            MaxRes::Native => "Native",
-            MaxRes::P1440 => "1440p",
-            MaxRes::P1080 => "1080p",
-            MaxRes::P720 => "720p",
-        }
-    }
-
-    /// The fixed height limit in pixels; `None` for `Auto` and `Native`.
-    pub fn height_cap(self) -> Option<u32> {
-        match self {
-            MaxRes::Auto | MaxRes::Native => None,
-            MaxRes::P1440 => Some(1440),
-            MaxRes::P1080 => Some(1080),
-            MaxRes::P720 => Some(720),
-        }
-    }
-
-    pub(crate) fn to_wire(self) -> u8 {
-        match self {
-            MaxRes::Auto => 0,
-            MaxRes::Native => 1,
-            MaxRes::P1440 => 2,
-            MaxRes::P1080 => 3,
-            MaxRes::P720 => 4,
-        }
-    }
-
-    pub(crate) fn from_wire(v: u8) -> Option<MaxRes> {
-        MaxRes::ALL.get(v as usize).copied()
-    }
 }
 
 /// What the viewer measured over the last feedback interval (about 250 ms).
@@ -115,7 +76,8 @@ pub enum NoClipboard {
     Denied,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Its `Debug` output leaves out what the user typed, copied or has open.
+#[derive(Clone, PartialEq)]
 pub enum Message {
     // host -> viewer
     Hello {
@@ -213,4 +175,51 @@ pub enum Message {
     Clipboard {
         text: String,
     },
+
+    // Only in a session with views.
+    // viewer -> host
+    StartView(StartView),
+    /// Stops this generation of the view and any older one. Always answered
+    /// with `ViewStopped`, also when nothing ran.
+    StopView(ViewKey),
+    /// The one view whose input counts; `None` for no view at all.
+    FocusView(Option<ViewKey>),
+    /// Asks for the windows that can be opened: answered with `Windows`.
+    ListWindows {
+        request: u32,
+    },
+    // host -> viewer
+    /// The source is valid and its capture runs. `pixels` is its full size.
+    ViewStarted {
+        key: ViewKey,
+        pixels: Size,
+    },
+    /// Nothing of this generation follows.
+    ViewStopped {
+        key: ViewKey,
+        reason: StopReason,
+    },
+    /// At most `MAX_WINDOWS`; what is beyond that is not sent.
+    Windows {
+        request: u32,
+        locked: bool,
+        windows: Vec<WindowInfo>,
+    },
+    // either way
+    /// A message about one view. Make it with `Message::in_view`.
+    View {
+        key: ViewKey,
+        message: Box<Message>,
+    },
+    // Inside `View` only, and only for a window:
+    // viewer -> host
+    WindowInput(WindowInput),
+    /// Asks for a window of this many points. Answered in a `WindowState`.
+    ResizeWindow {
+        request: u32,
+        points: Size,
+    },
+    // host -> viewer
+    WindowState(WindowState),
+    AppIcon(AppIcon),
 }

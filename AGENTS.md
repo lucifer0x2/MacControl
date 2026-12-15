@@ -72,6 +72,7 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
   `crates/viewer`: window, decode, input. Host and viewer depend on proto, clipboard and transport,
   never on each other: the viewer runs the host's command line (`this_mac.rs`). Clipboard takes its
   size limit from proto.
+- `crates/e2e`: tests only, runs the real host session against the real viewer; the one crate that depends on both.
 - `tools/natprobe` is the Python reference for raw-path experiments; no Rust code or script in
   `scripts/` depends on it.
 - Survey responsibilities and public interfaces before changing a feature; keep modules focused with
@@ -102,6 +103,8 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
   without what they lack, but an older viewer refuses a new host, so update both Macs.
 - v0.2.0 is released, still as MacRemote; the app is called MacControl since. Releases are built and signed on
   the user's Mac and uploaded with `gh` for now: the workflow `.github/workflows/release.yml` gets no macOS runner from GitHub and has never finished.
+- Remote windows (P0 to P3) are pushed on `feat/remote-windows`, no PR yet, tested over loopback only; open checks
+  are under "Not checked" in `docs/remote-windows.md`.
 - Not started: login window (M3); lid closed, audio, several displays (M4).
 
 ## References
@@ -111,6 +114,7 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
 | `README.md` | For what the project is and is not; keep its table true when a feature changes. |
 | `PLAN.md` | Before any implementation. |
 | `docs/screenshare-plan.md` | For the design, measurements and what was not verified, by section. |
+| `docs/remote-windows.md` | Before touching views, the local window program or input into windows. |
 | `docs/releasing.md` | Before changing the workflow, the packaging or the version. |
 | `docs/agents/LOG.md` | At session start (open entries) and at every log write. |
 | `docs/REJECTED-APPROACHES.md` | Before adding a dependency or major design. |

@@ -2,7 +2,6 @@
 //! travels apart from its input, so a Cmd-V pressed after Send could get here
 //! first and paste what was on the clipboard before.
 
-use macremote_proto::InputEvent;
 use objc2_core_graphics::CGEventFlags;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -91,27 +90,39 @@ impl Coming {
         self.changed.notify_all();
     }
 
+    /// Has `wait` look again whether it is still wanted.
+    pub fn nudge(&self) {
+        // Held, so that nobody is between looking and waiting.
+        let _state = self.state.lock().unwrap();
+        self.changed.notify_all();
+    }
+
     /// Blocks until every text announced so far is on the clipboard, or for
-    /// `at_most`. Returns whether the session still goes on.
-    pub fn wait(&self, at_most: Duration) -> bool {
+    /// `at_most`, or until it is no longer `wanted`. Returns whether the session
+    /// still goes on.
+    pub fn wait(&self, at_most: Duration, wanted: impl Fn() -> bool) -> bool {
         let state = self.state.lock().unwrap();
-        let (mut state, _) = self.changed.wait_timeout_while(state, at_most, |state| state.missing()).unwrap();
-        if state.missing() {
+        let waits = |state: &mut State| state.missing() && wanted();
+        let (mut state, _) = self.changed.wait_timeout_while(state, at_most, waits).unwrap();
+        // Whoever wants to paste next still waits for a text that nobody waited
+        // for to the end.
+        if state.missing() && wanted() {
             state.given_up = state.announced;
         }
         !state.over
     }
 }
 
-/// Whether `event` may paste. Any key with Command counts: which one is Paste
-/// depends on the keyboard layout and the app.
-pub fn may_paste(event: &InputEvent) -> bool {
-    matches!(event, InputEvent::Key { down: true, flags, .. } if *flags as u64 & CGEventFlags::MaskCommand.0 != 0)
+/// Whether pressing a key with these modifiers may paste. Any key with Command
+/// counts: which one is Paste depends on the keyboard layout and the app.
+pub fn may_paste(down: bool, flags: u32) -> bool {
+    down && flags as u64 & CGEventFlags::MaskCommand.0 != 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -120,7 +131,7 @@ mod tests {
 
     fn waiting(coming: &Arc<Coming>) -> std::thread::JoinHandle<bool> {
         let coming = coming.clone();
-        let waiter = std::thread::spawn(move || coming.wait(LONG));
+        let waiter = std::thread::spawn(move || coming.wait(LONG, || true));
         std::thread::sleep(SHORT);
         waiter
     }
@@ -133,7 +144,7 @@ mod tests {
     #[test]
     fn a_paste_waits_for_the_text_announced_before_it() {
         let coming = Arc::new(Coming::default());
-        assert!(coming.wait(LONG), "nothing is coming");
+        assert!(coming.wait(LONG, || true), "nothing is coming");
         coming.announced();
         coming.announced();
         let paste = waiting(&coming);
@@ -157,7 +168,7 @@ mod tests {
         let coming = Coming::default();
         coming.announced();
         let started = Instant::now();
-        assert!(coming.wait(SHORT), "the session goes on");
+        assert!(coming.wait(SHORT, || true), "the session goes on");
         assert!(started.elapsed() >= SHORT);
         assert!(!coming.state.lock().unwrap().missing());
         // It comes late; the next one is waited for all the same.
@@ -195,6 +206,25 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_that_is_not_wanted_any_more_leaves_the_text_to_the_next_one() {
+        let coming = Arc::new(Coming::default());
+        coming.announced();
+        let wanted = Arc::new(AtomicBool::new(true));
+        let paste = {
+            let (coming, wanted) = (coming.clone(), wanted.clone());
+            std::thread::spawn(move || coming.wait(LONG, || wanted.load(SeqCst)))
+        };
+        std::thread::sleep(SHORT);
+        coming.nudge();
+        std::thread::sleep(SHORT);
+        assert!(!paste.is_finished(), "it is still wanted");
+        wanted.store(false, SeqCst);
+        coming.nudge();
+        assert!(paste.join().unwrap());
+        assert!(coming.state.lock().unwrap().missing());
+    }
+
+    #[test]
     fn the_end_of_the_session_ends_the_wait() {
         let coming = Arc::new(Coming::default());
         coming.announced();
@@ -206,10 +236,8 @@ mod tests {
     #[test]
     fn only_pressing_a_key_with_command_may_paste() {
         let command = CGEventFlags::MaskCommand.0 as u32;
-        let key = |down, flags| InputEvent::Key { code: 9, down, flags };
-        assert!(may_paste(&key(true, command | 8)));
-        assert!(!may_paste(&key(false, command)));
-        assert!(!may_paste(&key(true, 0)));
-        assert!(!may_paste(&InputEvent::Pointer { x: 0.0, y: 0.0, buttons: 1, clicks: 1 }));
+        assert!(may_paste(true, command | 8));
+        assert!(!may_paste(false, command));
+        assert!(!may_paste(true, 0));
     }
 }

@@ -192,4 +192,8 @@ mod bulk_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
+mod lane_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;

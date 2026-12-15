@@ -2,8 +2,8 @@
 //! none of it crosses a pause. Runs on the reader thread, which takes the
 //! messages in the order they were sent.
 
+use super::ask::Ask;
 use super::clipboard::SharedClipboard;
-use super::standby::Ask;
 use super::typing::Typing;
 use crate::log;
 use macremote_proto::Message;
@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 pub struct UserSide {
-    typing: Typing,
+    typing: Arc<Typing>,
     clipboard: Arc<SharedClipboard>,
     /// To the session's loop, which does the rest of a pause.
     asks: Sender<Ask>,
@@ -19,7 +19,7 @@ pub struct UserSide {
 }
 
 impl UserSide {
-    pub fn new(typing: Typing, clipboard: Arc<SharedClipboard>, asks: Sender<Ask>) -> UserSide {
+    pub fn new(typing: Arc<Typing>, clipboard: Arc<SharedClipboard>, asks: Sender<Ask>) -> UserSide {
         UserSide { typing, clipboard, asks, paused: false }
     }
 
@@ -67,7 +67,7 @@ mod tests {
         let (typing, coming, doing) = start();
         let board = private(coming);
         let (asks, asked) = mpsc::channel();
-        let mut side = UserSide::new(typing, board.shared.clone(), asks);
+        let mut side = UserSide::new(Arc::new(typing), board.shared.clone(), asks);
 
         board.user_copies("before");
         side.take(Message::RequestClipboard);
@@ -79,7 +79,7 @@ mod tests {
         side.take(Message::ClipboardComing);
         side.take(PAUSE);
         assert_eq!(doing.recv_timeout(SOON), Ok(None), "what was held is let go");
-        assert_eq!(asked.recv_timeout(SOON), Ok(Ask::Pause { lock_screen: true, clipboard_sent: 1 }));
+        assert!(matches!(asked.recv_timeout(SOON), Ok(Ask::Pause { lock_screen: true, clipboard_sent: 1 })));
 
         board.shared.put("late".into());
         side.take(Message::Input(key(2, 0)));
@@ -91,7 +91,7 @@ mod tests {
         assert!(asked.try_recv().is_err(), "paused once");
 
         side.take(Message::Resume);
-        assert_eq!(asked.recv_timeout(SOON), Ok(Ask::Resume));
+        assert!(matches!(asked.recv_timeout(SOON), Ok(Ask::Resume)));
         side.take(Message::Input(key(3, 0)));
         assert_eq!(doing.recv_timeout(SOON), Ok(Some(3)), "the second was never done");
         assert!(board.sent.recv_timeout(A_WHILE).is_err(), "watched only when asked again");
@@ -106,7 +106,7 @@ mod tests {
     fn a_text_from_before_the_pause_that_comes_after_it_is_dropped() {
         let (typing, coming, _doing) = start();
         let board = private(coming);
-        let mut side = UserSide::new(typing, board.shared.clone(), mpsc::channel().0);
+        let mut side = UserSide::new(Arc::new(typing), board.shared.clone(), mpsc::channel().0);
         side.take(Message::ClipboardComing);
         side.take(PAUSE);
         side.take(Message::Resume);
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn what_is_about_the_video_is_given_back() {
         let (typing, coming, _doing) = start();
-        let mut side = UserSide::new(typing, private(coming).shared, mpsc::channel().0);
+        let mut side = UserSide::new(Arc::new(typing), private(coming).shared, mpsc::channel().0);
         assert_eq!(side.take(Message::RequestKeyframe), Some(Message::RequestKeyframe));
     }
 }

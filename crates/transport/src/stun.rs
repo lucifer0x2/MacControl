@@ -35,6 +35,20 @@ pub fn is_stun(data: &[u8]) -> bool {
     data.len() >= HEADER_LEN && data[0] < 4 && data[4..8] == MAGIC_COOKIE.to_be_bytes()
 }
 
+/// The answer a server gives to a request from `mapped`.
+#[cfg(any(test, feature = "loopback"))]
+pub fn binding_success(id: TransactionId, mapped: SocketAddrV4) -> Vec<u8> {
+    let mut packet = BINDING_SUCCESS.to_be_bytes().to_vec();
+    packet.extend(12u16.to_be_bytes());
+    packet.extend(MAGIC_COOKIE.to_be_bytes());
+    packet.extend(id);
+    packet.extend(ATTR_MAPPED.to_be_bytes());
+    packet.extend([0, 8, 0, 1]);
+    packet.extend(mapped.port().to_be_bytes());
+    packet.extend(mapped.ip().octets());
+    packet
+}
+
 /// The transaction and the mapped address of a binding success; `None` for
 /// anything else. Prefers XOR-MAPPED-ADDRESS, falls back to MAPPED-ADDRESS.
 pub fn parse_response(data: &[u8]) -> Option<(TransactionId, SocketAddrV4)> {
@@ -117,6 +131,12 @@ mod tests {
         attributes.extend(attribute(ATTR_MAPPED, &[0, 1, 0x1f, 0x90, 198, 51, 100, 7]));
         let packet = response(BINDING_SUCCESS, &attributes);
         assert_eq!(parse_response(&packet), Some((ID, "198.51.100.7:8080".parse().unwrap())));
+    }
+
+    #[test]
+    fn the_answer_for_tests_reads_back() {
+        let mapped = "127.0.0.1:40000".parse().unwrap();
+        assert_eq!(parse_response(&binding_success(ID, mapped)), Some((ID, mapped)));
     }
 
     #[test]

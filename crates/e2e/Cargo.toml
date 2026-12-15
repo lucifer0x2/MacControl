@@ -1,0 +1,24 @@
+[package]
+name = "macremote-e2e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Tests that run MacControl's host and viewer together"
+publish = false
+
+# Only for tests, so that no other build of the workspace gets the made-up Mac.
+[dev-dependencies]
+macremote-host = { path = "../host", features = ["synthetic"] }
+macremote-viewer = { path = "../viewer" }
+macremote-proto.workspace = true
+macremote-transport = { workspace = true, features = ["loopback"] }
+libc.workspace = true
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-media.workspace = true
+objc2-core-video.workspace = true
+objc2-video-toolbox.workspace = true

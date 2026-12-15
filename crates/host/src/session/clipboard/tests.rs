@@ -121,3 +121,29 @@ fn no_pause_comes_between_letting_a_text_in_and_saying_what_it_belongs_to() {
     putting.join().unwrap();
     assert!(board.user_gets("text"));
 }
+
+#[test]
+fn a_suspended_clipboard_refuses_what_is_asked_and_goes_on_watching_afterwards() {
+    let coming = Arc::new(Coming::default());
+    let board = private(coming.clone());
+    board.shared.watch(true);
+    assert!(board.is_watched());
+    let sent = || board.shared.stretch.lock().unwrap().sent;
+    board.shared.suspend(true);
+    let before = sent();
+    board.user_copies("the user's own");
+    assert!(board.sent.recv_timeout(A_WHILE).is_err(), "not told of");
+    board.shared.give();
+    assert_eq!(board.sent.recv_timeout(SOON), Ok(Message::NoClipboard(NoClipboard::Denied)));
+    coming.announced();
+    board.shared.put("from the viewer".into());
+    assert!(coming.wait(SOON, || true));
+    assert_eq!(board.user_sees(), Told::Text("the user's own".into()));
+    assert_eq!(sent(), before + 1, "the refusal counts as well");
+
+    board.shared.suspend(false);
+    assert!(board.sent.recv_timeout(A_WHILE).is_err(), "what was copied meanwhile stays here");
+    assert!(board.is_watched());
+    board.shared.give();
+    assert!(matches!(board.sent.recv_timeout(SOON), Ok(Message::Clipboard { .. })));
+}

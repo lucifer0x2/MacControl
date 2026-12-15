@@ -35,11 +35,6 @@ impl Awake {
     pub fn system() -> Awake {
         Awake(assertion("PreventUserIdleSystemSleep"))
     }
-
-    /// Takes the place of what was held, without a moment of neither.
-    pub fn change(&mut self, to: Awake) {
-        *self = to;
-    }
 }
 
 fn assertion(kind: &'static str) -> Option<IOPMAssertionID> {
@@ -79,9 +74,10 @@ mod tests {
     #[ignore = "asks the power management of a real Mac"]
     fn hw_only_the_wanted_sleep_is_prevented_and_only_while_held() {
         assert!(held().is_empty());
-        let mut awake = Awake::display();
+        let display = Awake::display();
         assert_eq!(held(), ["PreventUserIdleDisplaySleep"]);
-        awake.change(Awake::system());
+        let awake = Awake::system();
+        drop(display);
         assert_eq!(held(), ["PreventUserIdleSystemSleep"]);
         drop(awake);
         assert!(held().is_empty());

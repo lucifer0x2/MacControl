@@ -16,6 +16,12 @@
 //!   asked to skip ahead with the same message. Frames that still arrive in
 //!   order are shown until the host's answer has replaced them.
 //!
+//! In a session with views there is one of these per view, and a stream's
+//! first bytes say whose it is. Until they are there it may be anyone's, so
+//! the caller names the oldest such stream (`poll_among`): a frame that seems
+//! to have a gap before it waits for that stream, and nothing else does.
+//! `ViewFrames` takes care of this.
+//!
 //! Pure logic: the caller passes the time and carries the steps out.
 
 mod baseline;
@@ -64,6 +70,8 @@ pub struct Sequencer {
     lost: u32,
     /// Streams to stop, noted since the last poll.
     stops: Vec<u64>,
+    /// The oldest stream that may be one of ours or not, as of this poll.
+    unclaimed: Option<u64>,
 }
 
 impl Sequencer {
@@ -81,6 +89,7 @@ impl Sequencer {
             skipping: false,
             lost: 0,
             stops: Vec::new(),
+            unclaimed: None,
         }
     }
 
@@ -160,6 +169,13 @@ impl Sequencer {
     /// What to do now. Call after every event and, while `waiting`, every few
     /// milliseconds.
     pub fn poll(&mut self, now_ms: u64) -> Vec<Step> {
+        self.poll_among(now_ms, None)
+    }
+
+    /// `poll` while some streams are not known to be ours or another view's;
+    /// `unclaimed` is the oldest of them.
+    pub(super) fn poll_among(&mut self, now_ms: u64, unclaimed: Option<u64>) -> Vec<Step> {
+        self.unclaimed = unclaimed;
         let mut steps = Vec::new();
         let bytes: usize = self.slots.values().map(Slot::bytes).sum();
         if self.slots.len() > MAX_PENDING || bytes > MAX_PENDING_BYTES {

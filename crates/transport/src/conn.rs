@@ -43,8 +43,18 @@ impl Connection {
             frames: FrameStreams::new(runtime.clone(), connection.clone()),
             bulk_reader,
             bulk_writer,
-            handle: Handle { runtime, endpoint, connection, pacing_bps },
+            handle: Handle { runtime, endpoint, connection, pacing_bps, views: false },
         }
+    }
+
+    pub(crate) fn with_views(mut self, views: bool) -> Connection {
+        self.handle.views = views;
+        self
+    }
+
+    /// `Handle::has_views`.
+    pub fn has_views(&self) -> bool {
+        self.handle.has_views()
     }
 }
 
@@ -105,11 +115,18 @@ pub struct Handle {
     endpoint: Endpoint,
     connection: quinn::Connection,
     pacing_bps: Arc<AtomicU64>,
+    views: bool,
 }
 
 impl Handle {
     pub fn peer(&self) -> SocketAddr {
         self.connection.remote_address()
+    }
+
+    /// Both sides offered views while signalling, so this session has them,
+    /// from its first message to its last. Both sides see the same here.
+    pub fn has_views(&self) -> bool {
+        self.views
     }
 
     #[cfg(test)]

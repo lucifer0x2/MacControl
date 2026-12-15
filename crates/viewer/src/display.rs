@@ -5,6 +5,7 @@ mod check;
 
 pub use check::DecodeCheck;
 
+use macremote_proto::ViewKey;
 use objc2::rc::Retained;
 use objc2_av_foundation::{
     AVQueuedSampleBufferRendering, AVQueuedSampleBufferRenderingStatus, AVSampleBufferDisplayLayer,
@@ -22,19 +23,23 @@ use std::ptr::{null, null_mut, NonNull};
 /// The frames carry 4-byte NAL unit lengths.
 const NAL_LENGTH_BYTES: i32 = 4;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShowError {
     /// No usable `VideoConfig` has arrived yet.
     NoFormat,
     /// The renderer gave up; it was flushed and needs a keyframe.
     RendererFailed,
     CoreMedia(i32),
+    /// The window that shows the video did not say in time what became of it.
+    NoAnswer,
 }
 
 /// Where the decoder thread puts the video.
 pub trait FrameSink: Send {
     /// Installs the parameter sets (VPS, SPS, PPS) of a new encoder session.
     fn configure(&mut self, parameter_sets: &[Vec<u8>]) -> Result<(), ShowError>;
+    /// Says which frame the next `show` is about, for a sink that has to know.
+    fn announce(&mut self, _key: ViewKey, _number: u32) {}
     /// Takes one access unit for immediate display.
     fn show(&mut self, data: &[u8], capture_us: u64) -> Result<(), ShowError>;
     /// Takes away the picture that is shown, and the format.

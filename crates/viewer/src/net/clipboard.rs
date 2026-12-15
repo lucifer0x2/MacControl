@@ -2,7 +2,7 @@
 //! says so, or kept the same on both by itself once the user switches that on.
 
 use super::outbox::Outbox;
-use super::{Link, Standby};
+use super::{Link, Session, Standby};
 use macremote_clipboard::{Clipboard, Told};
 use macremote_proto::{read_message, Message, NoClipboard, CLIPBOARD_SINCE};
 use std::io::Read;
@@ -34,7 +34,11 @@ pub(super) struct Shared {
     here: OnceLock<Clipboard<Whose>>,
     /// The user's setting. Off at every start; it outlasts a connection.
     sync: Mutex<Option<Arc<Syncing>>>,
+    /// `Link::clipboard_rests` when it was looked at last.
+    rests: Mutex<bool>,
 }
+
+const RESTS: &str = "The other Mac is locked, and its clipboard with it";
 
 impl Link {
     pub(super) fn start_clipboard(self: &Arc<Self>) {
@@ -47,9 +51,20 @@ impl Link {
         let _ = self.clipboard.here.set(here);
     }
 
+    /// Whether the clipboard can be sent and fetched now.
+    pub fn clipboard_usable(&self) -> bool {
+        self.clipboard_known() && !self.clipboard_rests()
+    }
+
+    /// The host is locked and the user does not see its lock screen: then it
+    /// neither gives its clipboard away nor takes ours.
+    pub fn clipboard_rests(&self) -> bool {
+        self.locked() && self.session() == Session::Views && !self.desktop_runs()
+    }
+
     /// Whether a host is connected that knows about the clipboard, and not
     /// paused.
-    pub fn clipboard_usable(&self) -> bool {
+    fn clipboard_known(&self) -> bool {
         if self.standby() != Standby::Off {
             return false;
         }
@@ -57,11 +72,16 @@ impl Link {
         live.connected && live.version >= CLIPBOARD_SINCE
     }
 
-    /// The connection, if its host knows about the clipboard. Should another
-    /// one take its place between the two steps, what is sent here is lost.
+    /// The connection, if the clipboard is usable. Should another one take its
+    /// place between the two steps, what is sent here is lost.
     fn clipboard_host(&self) -> Option<Arc<Outbox>> {
+        self.host_with_clipboard().filter(|_| self.clipboard_usable())
+    }
+
+    /// The same also while the clipboard rests.
+    fn host_with_clipboard(&self) -> Option<Arc<Outbox>> {
         let host = self.outbox.lock().unwrap().clone();
-        host.filter(|_| self.clipboard_usable())
+        host.filter(|_| self.clipboard_known())
     }
 
     /// Puts what was copied on this Mac on the host's clipboard.
@@ -86,7 +106,7 @@ impl Link {
     /// other. What was copied before stays where it is.
     pub fn set_clipboard_automatic(&self, on: bool) {
         *self.clipboard.sync.lock().unwrap() = on.then(Arc::default);
-        if let Some(host) = self.clipboard_host() {
+        if let Some(host) = self.host_with_clipboard() {
             host.send(&Message::WatchClipboard { on });
             self.watch_own_clipboard(&host);
             self.notice(if on { "Clipboard sync is on" } else { "Clipboard sync is off" });
@@ -95,8 +115,21 @@ impl Link {
 
     /// The host has said hello, or goes on after a pause.
     pub(super) fn clipboard_connected(&self) {
-        if let Some(host) = self.clipboard_host().filter(|_| self.clipboard_automatic()) {
+        *self.clipboard.rests.lock().unwrap() = self.clipboard_rests();
+        if let Some(host) = self.host_with_clipboard().filter(|_| self.clipboard_automatic()) {
             host.send(&Message::WatchClipboard { on: true });
+            self.watch_own_clipboard(&host);
+        }
+    }
+
+    /// The host was locked or unlocked, or Desktop switched on or off. The host
+    /// goes by the same and remembers what it was told to watch.
+    pub(super) fn clipboard_follows(&self) {
+        let rests = self.clipboard_rests();
+        if std::mem::replace(&mut *self.clipboard.rests.lock().unwrap(), rests) == rests {
+            return;
+        }
+        if let Some(host) = self.host_with_clipboard() {
             self.watch_own_clipboard(&host);
         }
     }
@@ -108,10 +141,11 @@ impl Link {
         }
     }
 
-    /// For `host`, as long as it is connected and the user wants it.
+    /// For `host`, as long as it is connected, the user wants it and the
+    /// clipboard does not rest.
     fn watch_own_clipboard(&self, host: &Arc<Outbox>) {
         if let Some(here) = self.clipboard.here.get() {
-            here.watch(self.by_itself(host));
+            here.watch(self.by_itself(host).filter(|_| !self.clipboard_rests()));
         }
     }
 
@@ -129,7 +163,7 @@ impl Link {
             let Ok(message) = read_message(&mut reader) else { return };
             received += 1;
             // Otherwise it left before a pause, however late it comes.
-            if let Some(host) = self.clipboard_from(received).filter(|_| self.clipboard_usable()) {
+            if let Some(host) = self.clipboard_from(received).filter(|_| self.clipboard_known()) {
                 match message {
                     Message::Clipboard { text } => self.on_host_clipboard(&host, text),
                     Message::NoClipboard(why) => self.on_no_host_clipboard(&host, why),
@@ -157,6 +191,9 @@ impl Link {
 
     fn on_no_host_clipboard(&self, host: &Outbox, why: NoClipboard) {
         host.clipboard_answered();
+        if self.clipboard_rests() {
+            return self.notice(RESTS);
+        }
         self.notice(match why {
             NoClipboard::Nothing => "No text on the host's clipboard",
             NoClipboard::TooLong => "The host's clipboard is too long to fetch",
@@ -167,6 +204,8 @@ impl Link {
     fn on_own_clipboard(&self, whose: &Whose, told: Told) {
         let Some(host) = whose.host.upgrade() else { return };
         match told {
+            // The host would drop it.
+            Told::Text(_) if self.clipboard_rests() => self.notice(RESTS),
             Told::Text(text) => {
                 let characters = text.chars().count();
                 if host.send_clipboard(text) {
