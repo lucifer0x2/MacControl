@@ -10,6 +10,7 @@ SIGN_IDENTITY="${MACREMOTE_SIGN_IDENTITY:-Local Code Signing}"
 SIGN_KEYCHAIN="${MACREMOTE_SIGN_KEYCHAIN:-}"
 APP="$ROOT/build/MacRemoteHost.app"
 VIEWER_APP="$ROOT/build/MacControl.app"
+ICON="$ROOT/scripts/viewer/MacControl.icns"
 LICENSES="$ROOT/build/Licenses"
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
 # Built with a newer SDK than the host's macOS, so pin the deployment target.

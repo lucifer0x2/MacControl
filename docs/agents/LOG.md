@@ -201,3 +201,11 @@
 - Checks: 264 unit tests, clippy and format; the signed app was opened with a home folder of its own, where Dock, window
   and menu say MacControl. `docs/images/main-window.png` is new, `connected.jpg` still shows the old name.
 - The version goes to 0.2.1, for a release under the new name: built on the user's Mac once the branch is merged.
+
+### The app's icon on main — 2026-12-15
+
+- On the user's request, on `feat/app-icon` from `main`: `scripts/viewer/MacControl.icns` as drawn on
+  `feat/remote-windows`, named in the viewer's `Info.plist` and copied in by `scripts/bundle-viewer.sh`. The drawing
+  code stays on that branch, as it shares its module with the icons of remote windows. The version is 0.2.1 already.
+- Checks: `scripts/bundle-viewer.sh`; the app has the icon, byte for byte the one of `feat/remote-windows`, version
+  0.2.1, and a valid signature. Not looked at in Finder or the Dock.
