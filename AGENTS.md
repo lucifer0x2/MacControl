@@ -100,7 +100,7 @@ Scripts that reach the host Mac need `MACREMOTE_PEER=user@host`; there is no def
   tried is under "Not checked" in the plan.
 - Clipboard: send, get, automatic (off by default). Protocol 5: a viewer still talks to older hosts,
   without what they lack, but an older viewer refuses a new host, so update both Macs.
-- v0.2.0 is released, still as MacRemote; the app is called MacControl since. Releases are built and signed on
+- v0.2.1 is released, the first as MacControl; 0.2.2 adds the app's icon. Releases are built and signed on
   the user's Mac and uploaded with `gh` for now: the workflow `.github/workflows/release.yml` gets no macOS runner from GitHub and has never finished.
 - Not started: login window (M3); lid closed, audio, several displays (M4).
 

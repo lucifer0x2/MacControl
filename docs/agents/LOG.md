@@ -209,3 +209,9 @@
   code stays on that branch, as it shares its module with the icons of remote windows. The version is 0.2.1 already.
 - Checks: `scripts/bundle-viewer.sh`; the app has the icon, byte for byte the one of `feat/remote-windows`, version
   0.2.1, and a valid signature. Not looked at in Finder or the Dock.
+
+### Version 0.2.2 — 2026-12-15
+
+- v0.2.1 was released on 2026-12-14 from `main` before the icon reached it (#5). The user chose a new version for the
+  release with the icon rather than a new zip under 0.2.1: `feat/version-0.2.2` raises it, to be built on the user's
+  Mac once merged.
